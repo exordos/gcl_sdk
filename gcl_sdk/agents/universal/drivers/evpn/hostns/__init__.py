@@ -32,3 +32,4 @@ from gcl_sdk.agents.universal.drivers.evpn.hostns.ns import _vlan_map  # noqa: E
 from gcl_sdk.agents.universal.drivers.evpn.hostns.egress import _egress_demand  # noqa: E402, F401
 from gcl_sdk.agents.universal.drivers.evpn.hostns.ns import _iptables_save  # noqa: E402, F401
 from gcl_sdk.agents.universal.drivers.evpn.hostns.egress import _sync_egress_gateways  # noqa: E402, F401
+from gcl_sdk.agents.universal.drivers.evpn.hostns.firewall import _flat_rule_key  # noqa: E402, F401
