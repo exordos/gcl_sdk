@@ -103,7 +103,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             )
             if active.returncode == 0:
                 raise RuntimeError(
-                    "Stop the VM and its insecure vhost before enabling Rawstor TLS"
+                    "Stop the VM and its insecure vhost before enabling RawStor TLS"
                 )
             self._write_remote_location_drop_in(
                 volume.uuid, self._rawstor_address(volume)
