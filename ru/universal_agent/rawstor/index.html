@@ -26,7 +26,7 @@
     
     
       
-        <title>Rawstor drivers - gcl_sdk</title>
+        <title>RawStor drivers - gcl_sdk</title>
       
     
     
@@ -123,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Rawstor drivers
+              RawStor drivers
             
           </span>
         </div>
@@ -585,7 +585,7 @@
   <span class="md-ellipsis">
     
   
-    Rawstor drivers
+    RawStor drivers
   
 
     
@@ -603,7 +603,7 @@
   <span class="md-ellipsis">
     
   
-    Rawstor drivers
+    RawStor drivers
   
 
     
@@ -923,7 +923,7 @@
   
 
 
-<h1 id="rawstor-drivers">Rawstor drivers<a class="headerlink" href="#rawstor-drivers" title="Permanent link">#</a></h1>
+<h1 id="rawstor-drivers">RawStor drivers<a class="headerlink" href="#rawstor-drivers" title="Permanent link">#</a></h1>
 <p>The SDK provides three capability drivers: <code>StorageClusterAgentDriver</code> runs MDS
 on Core, <code>StorageNodeAgentDriver</code> runs OSTs on storage hosts, and
 <code>ExordosLocalHyperDriver</code> attaches remote objects to virtual machines.</p>
@@ -939,78 +939,83 @@ internally at 1 GiB and is not part of pool configuration. Invalid payloads fail
 parsing, before configuring services or querying capacity.</p>
 <p>Drivers use the packaged <code>rawstor-mds@.service</code> and <code>rawstor-ost@.service</code>
 templates, configured under <code>/etc/rawstor/mds</code> and <code>/etc/rawstor/ost</code>.
-Topology changes request an asynchronous MDS reload. Unregistering a cluster
-retains its database; deleting an OST removes service configuration and retains
-the backing data. Core waits for a successful MDS topology report before
-stopping a removed OST.</p>
+OSTs register themselves and send heartbeats to MDS. Their configuration uses
+<code>MDS</code>, <code>ADVERTISE</code> and <code>DOMAIN_PATH</code>; the internal weight is fixed at 100.
+The MDS database owns topology. There is no topology file or SIGHUP topology
+reload. MDS uses <code>DB_URI=sqlite:///.../mds.db</code> and advertises its own witness.
+Unregistering a cluster retains its database; stopping an OST sends a leaving
+registration and retains backing data. Local agents check systemd liveness.</p>
 <p>The OST driver prepares dedicated file-backed directories. Other native
 backends, including <code>lvm://</code>, must be provisioned externally and use a root
-service drop-in. Rawstor validates the native backing URI. File-backed OSTs
+service drop-in. RawStor validates the native backing URI. File-backed OSTs
 run as <code>rawstor</code>.</p>
 <h2 id="placement-and-capacity">Placement and capacity<a class="headerlink" href="#placement-and-capacity" title="Permanent link">#</a></h2>
 <p>OST failure-domain paths run from outermost to innermost
 (<code>dc/row/rack/server</code>). Managed OST topology entries have roles <code>data,witness</code>.
 The MDS is also advertised as <code>ost://</code> with role <code>witness</code>. Its topology UUID
 is derived from the cluster UUID, while its server failure domain is the Core
-node UUID. An explicit <code>witness_endpoint</code> can use DNS independently of the bind
-address; Core supplies <code>core.local.genesis-core.tech</code>.</p>
+node UUID. The witness advertises the same IP and port as the MDS listener.</p>
 <p>The MDS witness contributes no data capacity. Two OSTs can host two data copies
 with MDS supplying the witness vote for a writable majority.</p>
 <p>Pool policies share physical OST capacity; their availability figures must not
 be added together. The driver reports OST inventory and completed MDS objects.
 <code>storage_capacity.available_by_policy</code> derives a conservative placement budget
-accounting for mirrors, failure domains and pending disks. Unreachable OSTs
+accounting for mirrors, failure domains and pending disks. Unreachable OSTs and OSTs not yet registered with MDS
 contribute zero available space. MDS remains the final allocation authority.</p>
 <p><code>MachineVolume.storage_policy</code> carries the assigned pool UUID, mirror count,
-chunk size and failure domain through reconciliation. The hypervisor passes
-these settings to <code>rawstor.Target.create()</code>. Remote disks do not consume the
+failure domain through reconciliation. The Core agent creates accounts and
+objects through <code>storage_volume</code> resources, using a fixed 1 GiB chunk size.
+The hypervisor waits for the object and only manages its vhost attachment. Remote disks do not consume the
 hypervisor's local qcow2 budget. Implicit local pools and new disk requests
 default to WARM ephemeral storage; explicitly configured attributes override
 these defaults.</p>
 <h2 id="virtual-machine-lifecycle">Virtual machine lifecycle<a class="headerlink" href="#virtual-machine-lifecycle" title="Permanent link">#</a></h2>
-<p>Rawstor objects are attached through vhost-user-blk sockets served by
+<p>RawStor objects are attached through vhost-user-blk sockets served by
 <code>rawstor-vhost@&lt;volume-uuid&gt;.service</code>. A per-volume drop-in records the remote
 storage location so disks remain discoverable across agent restarts.</p>
 <p>New ExordosLocalHyper domains use shared <code>memfd</code> memory, including machines
-initially created with local disks. This permits later hotplug of a Rawstor
+initially created with local disks. This permits later hotplug of a RawStor
 disk. Older domains without shared memory are upgraded before their next cold
 start, or when attaching a disk while the domain is stopped. A running legacy
-domain must be shut down and started before its first Rawstor hotplug; the
+domain must be shut down and started before its first RawStor hotplug; the
 driver reports that requirement without restarting the VM automatically.</p>
 <p>Before starting or resuming a VM, the driver starts the vhost backends recorded
 in its disk configuration and waits for their sockets. Backend startup failure
 prevents starting QEMU. Missing backend configuration is an error rather than
 a fallback to a different storage location.</p>
-<p>Grow-only resize updates the remote object and sends <code>SIGHUP</code> to an active
-vhost backend. Failed resize notifications are retried during discovery; an
+<p>For grow-only resize, Core updates the remote object first. The hypervisor
+reads the object size and sends <code>SIGHUP</code> to an active vhost backend. Core confirms
+the object size independently of that notification.
+Object deletion waits for the hypervisor to acknowledge detachment. Failed resize
+notifications are retried during discovery without blocking pool reports; an
 inactive backend reads the new size when it starts. Guest partition and
 filesystem growth remain separate operations.</p>
 <h2 id="integration-tests">Integration tests<a class="headerlink" href="#integration-tests" title="Permanent link">#</a></h2>
-<p>The pinned integration uses bindings <code>0.3.0</code> from
-<a href="https://github.com/rawstor/librawstor/releases/tag/v0.3.0">Rawstor v0.3.0</a>.
+<p>The integration uses bindings <code>0.3.7</code> from
+<a href="https://github.com/rawstor/librawstor/releases/tag/v0.3.7">RawStor v0.3.7</a>.
 Use native packages and bindings from the same build.</p>
 <p>Set <code>RAWSTOR_TEST_MDS</code>, <code>RAWSTOR_TEST_OST</code> and <code>RAWSTOR_TEST_VHOST</code> to daemon paths
 to run native integration tests. They cover multiple MDS instances, OSTs,
-replication, topology reload, resize and recovery. Set
+registration, resize and recovery. Set
 <code>RAWSTOR_TEST_ZFS_LOCATION</code> to an isolated pre-provisioned dataset and run the
 native node test as root to exercise a ZFS backend.</p>
 <h2 id="project-ownership">Project ownership<a class="headerlink" href="#project-ownership" title="Permanent link">#</a></h2>
-<p>Exordos maps each non-nil <code>project_id</code> to the same Rawstor account UUID.
+<p>Exordos maps each non-nil <code>project_id</code> to the same RawStor account UUID.
 Creating a disk registers its account in the MDS idempotently, then creates the
 object through <code>mds://PROJECT_UUID@host:port/OBJECT_UUID</code>. Direct OST and file
 backends record the same owner without an MDS registry. The vhost drop-in
 retains the account-qualified location; discovery and retry after an agent
 restart restore the original project from it. Nil project UUIDs are rejected
-because Rawstor reserves nil for unfiltered listings rather than ownership.</p>
+because RawStor reserves nil for unfiltered listings rather than ownership.</p>
 <p>Capacity and deletion guards use unfiltered <code>Location.objects()</code> inventories
 covering every account. The previous iterable <code>Location</code> API is no longer
-available. Removing a disk does not remove its account: Rawstor account removal
+available. Removing a disk does not remove its account: RawStor account removal
 is cascading, and could delete other disks and versions of that project.
-This integration runs Rawstor in explicit insecure mode; account UUIDs record
+This integration runs RawStor in explicit insecure mode; account UUIDs record
 ownership and filter listings, without authenticating callers.</p>
 <p>This build changes the handshake, wire frames and on-disk account metadata.
 Clients, bindings, MDS, OST and vhost must use the same compatible build. MDS
-rejects a database created before accounts, and Rawstor provides no migration.
+rejects a database created before accounts, and RawStor provides no migration.
 Recreate disposable development storage instead of mixing the old and new
 formats; package updates do not convert or erase existing data.</p>
 <h2 id="transport-mode">Transport mode<a class="headerlink" href="#transport-mode" title="Permanent link">#</a></h2>
