@@ -17,7 +17,6 @@
 import logging
 import operator
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -47,7 +46,7 @@ LOG = logging.getLogger(__name__)
 def _rawstor_module():
     if rawstor is None:
         raise RuntimeError(
-            "Rawstor bindings are required for remote disks; run hypervisors init"
+            "RawStor bindings are required for remote disks; run hypervisors init"
         )
     rawstor.initialize(insecure=True)
     return rawstor
@@ -77,6 +76,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
 
     def __init__(self, pool: pool_base.MachinePool, dry_run: bool = False):
         super().__init__(pool, dry_run=dry_run)
+        self._vhost_refreshed_sizes = {}
         if not isinstance(self._spec, pool_base.ExordosLocalHyperDriverSpec):
             raise ValueError(f"Unsupported driver spec kind: {self._spec.KIND!r}")
 
@@ -92,7 +92,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             return None
         account = sys_uuid.UUID(str(volume.project_id))
         if account.int == 0:
-            raise ValueError("Rawstor requires a non-nil project_id as account")
+            raise ValueError("RawStor requires a non-nil project_id as account")
         uri = urlsplit(volume.storage_location)
         endpoint = uri.netloc.rsplit("@", 1)[-1]
         return urlunsplit(uri._replace(netloc=f"{account}@{endpoint}"))
@@ -137,7 +137,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         get_volume read it back to rediscover such a volume.
         """
         if any(ord(c) < 33 or ord(c) == 127 or c in '"\\%$' for c in storage_location):
-            raise ValueError("Invalid Rawstor storage location")
+            raise ValueError("Invalid RawStor storage location")
         drop_in_dir = self._vhost_drop_in_dir(volume_uuid)
         os.makedirs(drop_in_dir, exist_ok=True)
         with open(self._vhost_drop_in_path(volume_uuid), "w") as f:
@@ -202,6 +202,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             time.sleep(SOCKET_WAIT_INTERVAL)
 
     def _stop_vhost(self, volume_uuid: sys_uuid.UUID) -> None:
+        self._vhost_refreshed_sizes.pop(volume_uuid, None)
         # `disable --now` on a unit that was never enabled is a no-op
         # (exit 0), so a nonzero exit here is a real failure to stop the
         # backend, not "it wasn't running" - letting it propagate is what
@@ -277,35 +278,38 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
 
         return result
 
-    def _finish_pending_resize(self, volume_uuid: sys_uuid.UUID, address: str) -> None:
-        pending = Path(self._vhost_drop_in_dir(volume_uuid)) / "resize-pending"
-        try:
-            size = int(pending.read_text())
-        except FileNotFoundError:
+    def _refresh_vhost_size(self, volume_uuid, size):
+        # This cache only avoids redundant signals. After an agent restart every
+        # backend is refreshed again; RawStor remains the source of disk size.
+        if self._vhost_refreshed_sizes.get(volume_uuid) == size:
             return
-        # Replay the grow as well: MDS may have reserved new chunks before
-        # an interrupted attempt finished materializing them on the OSTs.
-        target = _rawstor_module().Target(self._target_uri(volume_uuid, address))
-        target.resize(size)
         unit = self._vhost_unit(volume_uuid)
         active = subprocess.run(
             ["systemctl", "is-active", "--quiet", unit], check=False
         )
-        if active.returncode == 0:
-            subprocess.check_call(
-                ["systemctl", "kill", "--kill-whom=main", "--signal=HUP", unit]
-            )
-        elif active.returncode not in (3, 4):
+        if active.returncode in (3, 4):
+            return  # An inactive backend reads the current size on startup.
+        if active.returncode:
             raise subprocess.CalledProcessError(active.returncode, active.args)
-        # An inactive backend picks up the size when it starts. Keep the
-        # marker on failure so discovery retries before reporting completion.
-        pending.unlink(missing_ok=True)
+        subprocess.check_call(
+            ["systemctl", "kill", "--kill-whom=main", "--signal=HUP", unit]
+        )
+        self._vhost_refreshed_sizes[volume_uuid] = size
+
+    def _observe_rawstor_size(self, volume_uuid, spec):
+        try:
+            self._refresh_vhost_size(volume_uuid, spec.size)
+        except (OSError, subprocess.CalledProcessError):
+            # A failed notification must not hide this disk or the rest of the
+            # pool. The next reconciliation retries without acknowledging I/O.
+            LOG.exception("Unable to refresh RawStor vhost size for %s", volume_uuid)
+        return spec.size >> 30
 
     def _list_rawstor_volumes(
         self,
         domains: tp.Collection[tp.Tuple[libvirt.virDomain, ET.Element]],
     ) -> tp.List[pool_base.MachineVolume]:
-        """Rawstor-backed volumes attached to a domain on this hypervisor.
+        """RawStor-backed volumes attached to a domain on this hypervisor.
 
         This hypervisor has no rawstor backing store of its own, so every
         one of these lives on a remote StorageCluster - its vhost-user
@@ -321,7 +325,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 continue
 
             try:
-                self._finish_pending_resize(volume_uuid, address)
                 spec = (
                     _rawstor_module()
                     .Target(self._target_uri(volume_uuid, address))
@@ -339,7 +342,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                     machine=machine_uuid,
                     name=str(volume_uuid),
                     project_id=self._project_from_location(address),
-                    size=spec.size >> 30,  # in GB
+                    size=self._observe_rawstor_size(volume_uuid, spec),  # in GB
                     index=idx if idx is not None else libvirt_driver.MAX_VOLUME_INDEX,
                     status=pool_base.VolumeStatus.ACTIVE.value,
                     storage_location=address,
@@ -355,7 +358,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             return domain
         if domain.isActive():
             raise RuntimeError(
-                "Rawstor disks require shared memory. Shut down and start this "
+                "RawStor disks require shared memory. Shut down and start this "
                 "VM before attaching the disk; shared memory cannot be added live."
             )
         document = minidom.parseString(domain_xml)
@@ -378,7 +381,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 continue
             if self._read_remote_location(volume_uuid) is None:
                 raise RuntimeError(
-                    f"Missing Rawstor backend configuration for volume {volume_uuid}"
+                    f"Missing RawStor backend configuration for volume {volume_uuid}"
                 )
             self._start_vhost(volume_uuid)
         super().start_machine(machine)
@@ -487,12 +490,11 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         domains = self._domains_with_xml()
         attachments = self._rawstor_attachments(domains)
 
-        # Rawstor-backed only ever means scheduled onto a remote
+        # RawStor-backed only ever means scheduled onto a remote
         # StorageCluster (see _list_rawstor_volumes) - this hypervisor has
         # no rawstor backing store of its own.
         remote_address = self._read_remote_location(volume)
         if remote_address is not None:
-            self._finish_pending_resize(volume, remote_address)
             target = _rawstor_module().Target(self._target_uri(volume, remote_address))
             try:
                 spec = target.spec()
@@ -508,7 +510,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                     machine=machine_uuid,
                     name=str(volume),
                     project_id=self._project_from_location(remote_address),
-                    size=spec.size >> 30,  # in GB
+                    size=self._observe_rawstor_size(volume, spec),  # in GB
                     index=idx if idx is not None else libvirt_driver.MAX_VOLUME_INDEX,
                     status=pool_base.VolumeStatus.ACTIVE.value,
                     storage_location=remote_address,
@@ -530,29 +532,17 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         if address is None:
             return super().create_volume(volume)
 
-        if urlsplit(address).scheme == "mds":
-            try:
-                _rawstor_module().Location(address).create_account(
-                    str(volume.project_id)
-                )
-            except FileExistsError:
-                pass
         target = _rawstor_module().Target(self._target_uri(volume.uuid, address))
         try:
-            policy = volume.storage_policy
-            placement = {}
-            if address.startswith("mds://"):
-                placement["failure_domain"] = policy.get("failure_domain", "server")
-            target.create(
-                size=volume.size << 30,
-                width=policy.get("mirrors", 1),
-                chunk_size=pool_base.rawstor_specs.RAWSTOR_CHUNK_SIZE
-                if address.startswith("mds://")
-                else 0,
-                **placement,
+            spec = target.spec()
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "Waiting for the Core agent to create the RawStor object"
+            ) from error
+        if spec.size != volume.size << 30:
+            raise RuntimeError(
+                "Waiting for the Core agent to apply the RawStor object size"
             )
-        except FileExistsError:
-            raise pool_base.VolumeAlreadyExistsError(volume=volume.uuid)
 
         # Record the address now, not only when the volume gets attached
         # (_start_vhost): this drop-in is the only durable local record
@@ -578,13 +568,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         # all) is a no-op - but a real failure to stop it must abort the
         # delete rather than orphan an enabled unit.
         self._stop_vhost(volume.uuid)
-
-        target = _rawstor_module().Target(self._target_uri(volume.uuid, address))
-        try:
-            target.remove()
-        except FileNotFoundError:
-            LOG.warning("The rawstor volume %s has not been found", volume.uuid)
-            return
 
         LOG.debug("The rawstor volume %s has been deleted", volume.uuid)
 
@@ -682,17 +665,9 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         spec = target.spec()
         size = volume.size << 30
         if size < spec.size or size % spec.chunk_size:
-            raise ValueError("Rawstor disks can only grow by whole chunks")
-        pending = Path(self._vhost_drop_in_dir(volume.uuid)) / "resize-pending"
-        pending.parent.mkdir(parents=True, exist_ok=True)
-        staged = pending.with_suffix(".tmp")
-        staged.write_text(str(size))
-        staged.replace(pending)
-        try:
-            self._finish_pending_resize(volume.uuid, address)
-        except OSError:
-            # A rejected grow must not poison discovery of the pool.
-            # If MDS already grew, retain the marker to finish that operation.
-            if target.spec().size == spec.size and size > spec.size:
-                pending.unlink(missing_ok=True)
-            raise
+            raise ValueError("RawStor disks can only grow by whole chunks")
+        if spec.size < size:
+            raise RuntimeError(
+                "Waiting for the Core agent to resize the RawStor object"
+            )
+        self._refresh_vhost_size(volume.uuid, spec.size)
