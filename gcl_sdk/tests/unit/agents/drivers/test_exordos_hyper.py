@@ -194,6 +194,7 @@ class TestVolumeLifecycle:
         factory.assert_called_once_with(
             f"mds://{volume.project_id}@10.20.0.2:7776/{volume.uuid}"
         )
+        target.spec.assert_called_once_with()
         target.create.assert_not_called()
         assert created.storage_location == "mds://10.20.0.2:7776/"
         assert (
@@ -231,6 +232,7 @@ class TestVolumeLifecycle:
         factory.assert_called_once_with(
             f"mds://{volume.project_id}@10.20.0.2:7776/{volume.uuid}"
         )
+        target.spec.assert_called_once_with()
         target.create.assert_not_called()
         assert created.storage_location == "mds://10.20.0.2:7776/"
         assert (
@@ -242,6 +244,31 @@ class TestVolumeLifecycle:
                 f'Environment=LOCATION=mds://{volume.project_id}@10.20.0.2:7776\nEnvironment="EXTRA_ARGS=--insecure"\n'
                 in f.read()
             )
+
+    @pytest.mark.parametrize("physical_size", [None, 1 << 30, 3 << 30])
+    def test_attach_rejects_missing_or_wrong_sized_object(
+        self, tmp_path, monkeypatch, physical_size
+    ):
+        _no_op_systemctl(monkeypatch)
+        driver = _driver(tmp_path)
+        _redirect_vhost_drop_in(monkeypatch, driver, tmp_path)
+        volume = pool_base.MachineVolume(
+            uuid=sys_uuid.uuid4(),
+            project_id=sys_uuid.uuid4(),
+            size=2,
+            storage_location="mds://core:7776/",
+        )
+        target = MagicMock()
+        if physical_size is None:
+            target.spec.side_effect = FileNotFoundError()
+        else:
+            target.spec.return_value = SimpleNamespace(size=physical_size)
+        monkeypatch.setattr(exordos_hyper.rawstor, "Target", lambda _: target)
+        with pytest.raises(RuntimeError, match="Core agent"):
+            driver.create_volume(volume)
+        target.spec.assert_called_once_with()
+        target.create.assert_not_called()
+        assert driver._read_remote_location(volume.uuid) is None
 
     def test_create_get_list_delete(self, tmp_path, monkeypatch, file_objects):
         _no_op_systemctl(monkeypatch)

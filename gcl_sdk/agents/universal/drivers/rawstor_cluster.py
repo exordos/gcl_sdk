@@ -343,7 +343,9 @@ class MetaStorageVolume(meta.MetaDataPlaneModel):
     project_id = properties.property(types.UUID(), required=True)
     storage_pool = properties.property(types.String(), required=True)
     storage_location = properties.property(types.String(), required=True)
-    storage_policy = properties.property(types.Dict(), required=True)
+    storage_policy = properties.property(
+        pool_base.rawstor_specs.RawstorVolumePolicy(), required=True
+    )
     size = properties.property(types.Integer(min_value=1), required=True)
     status = properties.property(types.String(), default="NEW")
 

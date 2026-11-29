@@ -3,6 +3,7 @@
 
 from types import SimpleNamespace
 from unittest.mock import Mock
+from unittest.mock import call
 import uuid
 
 import pytest
@@ -52,6 +53,10 @@ def test_core_creates_account_and_object_idempotently(object_job):
     )
     bindings.Location.return_value.create_account.side_effect = FileExistsError()
     job.dump_to_dp(cluster)
+    assert bindings.Location.return_value.create_account.call_args_list == [
+        call(str(job.project_id)),
+        call(str(job.project_id)),
+    ]
     assert target.create.call_count == 1
     assert job.status == "ACTIVE"
 
@@ -103,3 +108,31 @@ def test_core_reports_actual_size_until_growth_is_confirmed(object_job):
     job.update_on_dp(cluster)
     assert job.size == 8
     assert job.status == "ACTIVE"
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {},
+        {"mirrors": 2},
+        {"failure_domain": "server"},
+        {"mirrors": 0, "failure_domain": "server"},
+        {"mirrors": True, "failure_domain": "server"},
+        {"mirrors": 2, "failure_domain": "invalid"},
+    ],
+)
+def test_object_policy_rejects_missing_or_invalid_fields(object_job, policy):
+    from restalchemy.common import exceptions
+
+    job, _, bindings, _, _ = object_job
+    value = {**job.dump_to_simple_view(), "storage_policy": policy}
+    with pytest.raises((ValueError, exceptions.TypeError)):
+        storage.MetaStorageVolume.restore_from_simple_view(**value)
+    bindings.Location.assert_not_called()
+
+
+def test_object_policy_roundtrips_without_defaults(object_job):
+    job, _, _, _, _ = object_job
+    value = job.dump_to_simple_view()
+    restored = storage.MetaStorageVolume.restore_from_simple_view(**value)
+    assert restored.storage_policy == {"mirrors": 2, "failure_domain": "server"}

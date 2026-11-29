@@ -34,6 +34,21 @@ _POLICY_FIELDS = {
 }
 
 
+class RawstorVolumePolicy(common_types.SchematicType):
+    """Required placement settings for a Core-managed object."""
+
+    __scheme__ = _POLICY_FIELDS
+    __mandatory__ = set(__scheme__)
+
+    def validate(self, value):
+        return isinstance(value, dict) and super().validate(value)
+
+    def from_simple_type(self, value):
+        if not self.validate(value):
+            raise ValueError("Invalid RawStor volume policy")
+        return super().from_simple_type(value)
+
+
 class RawstorPoolPolicy(common_types.SchematicType):
     """Validated, serialized pool policy in an agent topology snapshot."""
 
