@@ -365,6 +365,7 @@ class MetaStorageVolume(meta.MetaDataPlaneModel):
         return cluster.load_driver().bindings.Target(address)
 
     def dump_to_dp(self, cluster):
+        requested_size = self.size
         target = self._target(cluster)
         bindings = cluster.load_driver().bindings
         try:
@@ -390,6 +391,8 @@ class MetaStorageVolume(meta.MetaDataPlaneModel):
             # them. Replaying the same size completes that interrupted grow.
             target.resize(self.size << 30)
         self.restore_from_dp(cluster)
+        if self.size != requested_size:
+            self.status = "IN_PROGRESS"
 
     def restore_from_dp(self, cluster):
         try:

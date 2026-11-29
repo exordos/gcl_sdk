@@ -14,6 +14,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import os
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -756,7 +757,6 @@ def resize_environment(tmp_path, monkeypatch):
         storage_location="mds://core:7776/",
     )
     driver._write_remote_location_drop_in(volume.uuid, driver._rawstor_address(volume))
-    driver._write_observed_size(volume.uuid, 2)
     size = {"bytes": 3 << 30}
     target = MagicMock()
     target.spec.side_effect = lambda: SimpleNamespace(
@@ -775,10 +775,6 @@ def resize_environment(tmp_path, monkeypatch):
         size=size,
         run=run,
         notify=notify,
-        pending=tmp_path
-        / "drop-ins"
-        / f"rawstor-vhost@{volume.uuid}.service.d"
-        / "resize-pending",
     )
 
 
@@ -796,7 +792,6 @@ def test_resize_mds_disk_notifies_live_vhost_without_restart(resize_environment)
         ]
     )
     assert env.driver.get_volume(env.volume.uuid).size == 3
-    assert not env.pending.exists()
 
 
 def test_resize_inactive_vhost_does_not_start_it(resize_environment):
@@ -805,7 +800,6 @@ def test_resize_inactive_vhost_does_not_start_it(resize_environment):
     env.driver.resize_volume(env.volume)
     env.notify.assert_not_called()
     assert env.size["bytes"] == 3 << 30
-    assert not env.pending.exists()
 
 
 @pytest.mark.parametrize("size,chunk_size", [(1, 1 << 30), (3, 2 << 30)])
@@ -818,11 +812,10 @@ def test_resize_rejects_shrink_and_partial_chunks(resize_environment, size, chun
     with pytest.raises(ValueError, match="whole chunks"):
         env.driver.resize_volume(env.volume)
     env.target.resize.assert_not_called()
-    assert not env.pending.exists()
 
 
 @pytest.mark.parametrize("discovery", ["get", "list"])
-def test_discovery_finishes_resize_after_failed_vhost_notification(
+def test_discovery_retries_notification_after_agent_restart(
     resize_environment, tmp_path, monkeypatch, discovery
 ):
     env = resize_environment
@@ -830,7 +823,6 @@ def test_discovery_finishes_resize_after_failed_vhost_notification(
     with pytest.raises(subprocess.CalledProcessError):
         env.driver.resize_volume(env.volume)
     assert env.size["bytes"] == 3 << 30
-    assert env.pending.exists()
     env.notify.side_effect = None
     restarted = _driver(tmp_path)
     _redirect_vhost_drop_in(monkeypatch, restarted, tmp_path)
@@ -847,7 +839,6 @@ def test_discovery_finishes_resize_after_failed_vhost_notification(
         [actual] = restarted._list_rawstor_volumes(())
     assert actual.size == 3
     env.target.resize.assert_not_called()
-    assert not env.pending.exists()
 
 
 def test_hypervisor_waits_for_core_grow_before_notifying_vhost(resize_environment):
@@ -857,9 +848,10 @@ def test_hypervisor_waits_for_core_grow_before_notifying_vhost(resize_environmen
         env.driver.resize_volume(env.volume)
     env.target.resize.assert_not_called()
     env.notify.assert_not_called()
+    assert env.driver.get_volume(env.volume.uuid).size == 2
     env.size["bytes"] = 3 << 30
     assert env.driver.get_volume(env.volume.uuid).size == 3
-    env.notify.assert_called_once()
+    assert env.notify.call_count == 2
 
 
 def test_resize_retries_when_systemd_state_is_unavailable(resize_environment):
@@ -867,11 +859,9 @@ def test_resize_retries_when_systemd_state_is_unavailable(resize_environment):
     env.run.return_value.returncode = 1
     with pytest.raises(subprocess.CalledProcessError):
         env.driver.resize_volume(env.volume)
-    assert env.pending.exists()
     env.notify.assert_not_called()
     env.run.return_value.returncode = 0
     assert env.driver.get_volume(env.volume.uuid).size == 3
-    assert not env.pending.exists()
 
 
 def test_concurrent_discovery_keeps_resized_volume(resize_environment, monkeypatch):
@@ -879,7 +869,6 @@ def test_concurrent_discovery_keeps_resized_volume(resize_environment, monkeypat
     from threading import Barrier
 
     env = resize_environment
-    env.pending.write_text(str(3 << 30))
     barrier = Barrier(2)
 
     original_spec = env.target.spec.side_effect
@@ -901,7 +890,49 @@ def test_concurrent_discovery_keeps_resized_volume(resize_environment, monkeypat
         )
     assert [len(result) for result in results] == [1, 1]
     assert all(result[0].size == 3 for result in results)
-    assert not env.pending.exists()
+
+
+@pytest.mark.parametrize("discovery", ["get", "list"])
+def test_notification_failure_does_not_block_discovery(
+    resize_environment, monkeypatch, discovery
+):
+    env = resize_environment
+    second = sys_uuid.uuid4()
+    for identifier in (env.volume.uuid, second):
+        env.driver._write_remote_location_drop_in(
+            identifier, env.driver._rawstor_address(env.volume)
+        )
+    domain = SimpleNamespace(UUIDString=lambda: str(sys_uuid.uuid4()))
+    monkeypatch.setattr(
+        env.driver,
+        "_rawstor_attachments",
+        lambda _: {
+            env.volume.uuid: (domain, 0),
+            second: (domain, 1),
+        },
+    )
+    env.notify.reset_mock()
+    env.notify.side_effect = subprocess.CalledProcessError(1, ["systemctl", "kill"])
+    if discovery == "get":
+        assert env.driver.get_volume(env.volume.uuid).size == 3
+    else:
+        actual = env.driver._list_rawstor_volumes(())
+        assert {v.uuid for v in actual} == {env.volume.uuid, second}
+        assert all(v.size == 3 for v in actual)
+    env.notify.side_effect = None
+    assert env.driver.get_volume(env.volume.uuid).size == 3
+    count = env.notify.call_count
+    assert env.driver.get_volume(env.volume.uuid).size == 3
+    assert env.notify.call_count == count  # Only successful notifications are cached.
+
+
+def test_discovery_reports_actual_size_without_marker_files(resize_environment):
+    env = resize_environment
+    env.size["bytes"] = 4 << 30
+    assert env.driver.get_volume(env.volume.uuid).size == 4
+    directory = env.driver._vhost_drop_in_dir(env.volume.uuid)
+    assert not os.path.exists(os.path.join(directory, "resize-pending"))
+    assert not os.path.exists(os.path.join(directory, "observed-size"))
 
 
 def _power_domain(driver, monkeypatch, *, active, shared, volume_uuid=None):

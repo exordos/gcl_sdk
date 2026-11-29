@@ -89,3 +89,17 @@ def test_core_replays_interrupted_grow_even_if_spec_already_has_new_size(object_
     state["size"] = job.size << 30
     job.update_on_dp(cluster)
     target.resize.assert_called_once_with(job.size << 30)
+
+
+def test_core_reports_actual_size_until_growth_is_confirmed(object_job):
+    job, cluster, _, target, state = object_job
+    state["size"] = 4 << 30
+    target.resize.side_effect = None  # The requested grow has not become visible yet.
+    job.update_on_dp(cluster)
+    assert job.size == 4
+    assert job.status == "IN_PROGRESS"
+    job.size = 8  # The desired target is retried by reconciliation.
+    target.resize.side_effect = lambda size: state.update(size=size)
+    job.update_on_dp(cluster)
+    assert job.size == 8
+    assert job.status == "ACTIVE"

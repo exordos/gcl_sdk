@@ -75,8 +75,10 @@ prevents starting QEMU. Missing backend configuration is an error rather than
 a fallback to a different storage location.
 
 For grow-only resize, Core updates the remote object first. The hypervisor
-then sends `SIGHUP` to an active vhost backend and acknowledges the new size.
-Object deletion waits for the hypervisor to acknowledge detachment. Failed resize notifications are retried during discovery; an
+reads the object size and sends `SIGHUP` to an active vhost backend. Core confirms
+the object size independently of that notification.
+Object deletion waits for the hypervisor to acknowledge detachment. Failed resize
+notifications are retried during discovery without blocking pool reports; an
 inactive backend reads the new size when it starts. Guest partition and
 filesystem growth remain separate operations.
 
