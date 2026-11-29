@@ -1,4 +1,4 @@
-# Rawstor drivers
+# RawStor drivers
 
 The SDK provides three capability drivers: `StorageClusterAgentDriver` runs MDS
 on Core, `StorageNodeAgentDriver` runs OSTs on storage hosts, and
@@ -28,7 +28,7 @@ registration and retains backing data. Local agents check systemd liveness.
 
 The OST driver prepares dedicated file-backed directories. Other native
 backends, including `lvm://`, must be provisioned externally and use a root
-service drop-in. Rawstor validates the native backing URI. File-backed OSTs
+service drop-in. RawStor validates the native backing URI. File-backed OSTs
 run as `rawstor`.
 
 ## Placement and capacity
@@ -58,15 +58,15 @@ these defaults.
 
 ## Virtual machine lifecycle
 
-Rawstor objects are attached through vhost-user-blk sockets served by
+RawStor objects are attached through vhost-user-blk sockets served by
 `rawstor-vhost@<volume-uuid>.service`. A per-volume drop-in records the remote
 storage location so disks remain discoverable across agent restarts.
 
 New ExordosLocalHyper domains use shared `memfd` memory, including machines
-initially created with local disks. This permits later hotplug of a Rawstor
+initially created with local disks. This permits later hotplug of a RawStor
 disk. Older domains without shared memory are upgraded before their next cold
 start, or when attaching a disk while the domain is stopped. A running legacy
-domain must be shut down and started before its first Rawstor hotplug; the
+domain must be shut down and started before its first RawStor hotplug; the
 driver reports that requirement without restarting the VM automatically.
 
 Before starting or resuming a VM, the driver starts the vhost backends recorded
@@ -96,24 +96,24 @@ native node test as root to exercise a ZFS backend.
 
 ## Project ownership
 
-Exordos maps each non-nil `project_id` to the same Rawstor account UUID.
+Exordos maps each non-nil `project_id` to the same RawStor account UUID.
 Creating a disk registers its account in the MDS idempotently, then creates the
 object through `mds://PROJECT_UUID@host:port/OBJECT_UUID`. Direct OST and file
 backends record the same owner without an MDS registry. The vhost drop-in
 retains the account-qualified location; discovery and retry after an agent
 restart restore the original project from it. Nil project UUIDs are rejected
-because Rawstor reserves nil for unfiltered listings rather than ownership.
+because RawStor reserves nil for unfiltered listings rather than ownership.
 
 Capacity and deletion guards use unfiltered `Location.objects()` inventories
 covering every account. The previous iterable `Location` API is no longer
-available. Removing a disk does not remove its account: Rawstor account removal
+available. Removing a disk does not remove its account: RawStor account removal
 is cascading, and could delete other disks and versions of that project.
-This integration runs Rawstor in explicit insecure mode; account UUIDs record
+This integration runs RawStor in explicit insecure mode; account UUIDs record
 ownership and filter listings, without authenticating callers.
 
 This build changes the handshake, wire frames and on-disk account metadata.
 Clients, bindings, MDS, OST and vhost must use the same compatible build. MDS
-rejects a database created before accounts, and Rawstor provides no migration.
+rejects a database created before accounts, and RawStor provides no migration.
 Recreate disposable development storage instead of mixing the old and new
 formats; package updates do not convert or erase existing data.
 
