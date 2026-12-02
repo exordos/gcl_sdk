@@ -58,6 +58,17 @@ def register_event_opts(conf=None):
             default="<inser token here>",
             help=("API token for authentication with the Genesis Notificatio service"),
         ),
+        cfg.URIOpt(
+            "exordos_iam_endpoint",
+            default=None,
+            help="IAM endpoint used to refresh the notification API token",
+        ),
+        cfg.StrOpt(
+            "exordos_api_refresh_token",
+            default=None,
+            secret=True,
+            help="Refresh token for the notification API",
+        ),
         cfg.StrOpt(
             "project_id",
             default="00000000-0000-0000-0000-000000000000",
