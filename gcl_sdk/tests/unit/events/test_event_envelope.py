@@ -8,9 +8,11 @@ from unittest import mock
 import uuid
 
 from bazooka import exceptions as bzk_exceptions
+from oslo_config import cfg
 import pytest
 
 from gcl_sdk.events import clients
+from gcl_sdk.events import opts
 from gcl_sdk.events.dm import models
 
 
@@ -174,3 +176,110 @@ def test_typed_event_keeps_legacy_serialization_and_return_value(notification):
             },
         )
     ]
+
+
+def test_refresh_token_recovers_submission_and_status_polling():
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers["Content-Length"])
+            body = self.rfile.read(length)
+            if self.path == "/v1/iam/clients/default/actions/get_token/invoke":
+                requests.append((self.path, self.headers["Authorization"], body))
+                self._reply(
+                    200,
+                    {
+                        "access_token": "renewed-token",
+                        "refresh_token": "renewed-refresh",
+                    },
+                )
+                return
+            requests.append((self.path, self.headers["Authorization"], body))
+            self._reply(201 if self._renewed() else 401)
+
+        def do_GET(self):
+            requests.append((self.path, self.headers["Authorization"], None))
+            self._reply(200 if self._renewed() else 401, {"status": "ACTIVE"})
+
+        def _renewed(self):
+            return self.headers["Authorization"] == "Bearer renewed-token"
+
+        def _reply(self, status, body=None):
+            content = json.dumps(body).encode() if body is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{server.server_port}"
+
+    def build_client():
+        return clients.HttpEventClient(
+            {},
+            endpoint,
+            "v1",
+            "expired-token",
+            str(uuid.uuid4()),
+            iam_endpoint=endpoint,
+            refresh_token="initial-refresh",
+        )
+
+    event_uuid = str(uuid.uuid4())
+    try:
+        build_client().send_event_body({"uuid": event_uuid})
+        assert build_client().get_event_status(event_uuid) == "ACTIVE"
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+    assert [(method, auth) for method, auth, _ in requests] == [
+        ("/v1/events/", "Bearer expired-token"),
+        ("/v1/iam/clients/default/actions/get_token/invoke", None),
+        ("/v1/events/", "Bearer renewed-token"),
+        (f"/v1/events/{event_uuid}", "Bearer expired-token"),
+        ("/v1/iam/clients/default/actions/get_token/invoke", None),
+        (f"/v1/events/{event_uuid}", "Bearer renewed-token"),
+    ]
+
+
+def test_optional_realm_settings_are_built_from_config(tmp_path):
+    mapping = tmp_path / "mapping.yaml"
+    mapping.write_text("EventTypeMapping: {}\n")
+    config = tmp_path / "events.conf"
+    config.write_text(
+        "[events]\n"
+        "event_type_mapping_filepath = "
+        f"{mapping}\n"
+        "exordos_notification_endpoint = https://notification.example/\n"
+        "exordos_iam_endpoint = https://core.example/api/core\n"
+        "exordos_api_token = expired-token\n"
+        "exordos_api_refresh_token = refresh-token\n"
+    )
+    conf = cfg.ConfigOpts()
+    opts.register_event_opts(conf)
+    conf(["--config-file", str(config)])
+
+    client = clients.HttpEventClient.build_from_config(conf=conf)
+
+    assert client._authenticator._access_token == "expired-token"
+    assert client._authenticator._refresh_token == "refresh-token"
+
+
+def test_refresh_token_requires_iam_endpoint():
+    with pytest.raises(ValueError, match="IAM endpoint"):
+        clients.HttpEventClient(
+            {},
+            "https://notification.example/",
+            "v1",
+            "token",
+            "project",
+            refresh_token="refresh-token",
+        )

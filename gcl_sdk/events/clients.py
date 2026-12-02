@@ -26,6 +26,7 @@ from restalchemy.dm import filters as ra_filters
 from restalchemy.storage import exceptions as ra_exceptions
 import yaml
 
+from gcl_sdk.clients.http import base as http_base
 from gcl_sdk.events import constants as event_c
 from gcl_sdk.events.dm import models
 
@@ -103,19 +104,43 @@ class HttpEventClient(AbstractEventClient, bzk_common.RESTClientMixIn):
         project_id,
         timeout=5,
         http_client=None,
+        iam_endpoint=None,
+        refresh_token=None,
     ):
         super().__init__(event_type_mapping=event_type_mapping)
+        if refresh_token and not iam_endpoint:
+            raise ValueError("IAM endpoint is required when refresh token is used")
         self._endpoint = endpoint
         self._version = version
         self._auth_token = auth_token
         self._project_id = project_id
         self._client = http_client or bzk_client.Client(default_timeout=timeout)
+        self._authenticator = None
+        if refresh_token:
+            self._authenticator = http_base.CoreIamAuthenticator(
+                base_url=iam_endpoint,
+                access_token=auth_token,
+                refresh_token=refresh_token,
+                http_client=self._client,
+            )
 
     def _get_headers(self):
-        return {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self._auth_token}",
-        }
+        headers = {"Content-Type": "application/json"}
+        if self._authenticator is None:
+            headers["Authorization"] = f"Bearer {self._auth_token}"
+        else:
+            headers.update(self._authenticator.get_auth_header())
+        return headers
+
+    def _request(self, method, url, **kwargs):
+        request = getattr(self._client, method)
+        try:
+            return request(url, headers=self._get_headers(), **kwargs)
+        except bzk_exceptions.UnauthorizedError:
+            if self._authenticator is None:
+                raise
+            self._authenticator.authenticate()
+            return request(url, headers=self._get_headers(), **kwargs)
 
     def send_event(self, event):
         self.send_event_body(self._build_event_body(event))
@@ -140,7 +165,7 @@ class HttpEventClient(AbstractEventClient, bzk_common.RESTClientMixIn):
         """Send an already prepared envelope without rebuilding encrypted fields."""
         url = self._build_collection_uri([self._version, "events"])
         try:
-            self._client.post(url, json=body, headers=self._get_headers())
+            self._request("post", url, json=body)
         except bzk_exceptions.ConflictError as error:
             # A timed-out handoff may already be persisted under this UUID.
             try:
@@ -152,7 +177,7 @@ class HttpEventClient(AbstractEventClient, bzk_common.RESTClientMixIn):
         """Return the complete result, including per-device delivery errors."""
         url = self._build_resource_uri([self._version, "events", event_uuid])
         try:
-            result = self._client.get(url, headers=self._get_headers())
+            result = self._request("get", url)
             return result.json()
         except bzk_exceptions.NotFoundError:
             raise EventNotFound(event_uuid=event_uuid)
@@ -168,6 +193,8 @@ class HttpEventClient(AbstractEventClient, bzk_common.RESTClientMixIn):
         version = conf[event_c.DOMAIN].exordos_api_version
         auth_token = conf[event_c.DOMAIN].exordos_api_token
         project_id = conf[event_c.DOMAIN].project_id
+        iam_endpoint = conf[event_c.DOMAIN].exordos_iam_endpoint
+        refresh_token = conf[event_c.DOMAIN].exordos_api_refresh_token
 
         return super().build_from_config(
             conf=conf,
@@ -175,6 +202,8 @@ class HttpEventClient(AbstractEventClient, bzk_common.RESTClientMixIn):
             version=version,
             auth_token=auth_token,
             project_id=project_id,
+            iam_endpoint=iam_endpoint,
+            refresh_token=refresh_token,
         )
 
 
