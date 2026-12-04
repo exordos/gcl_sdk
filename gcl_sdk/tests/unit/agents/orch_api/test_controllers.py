@@ -17,11 +17,14 @@
 from unittest import mock
 import uuid as sys_uuid
 
+import pytest
 from restalchemy.api import constants as ra_c
 from restalchemy.api import contexts
 from webob.request import Request
 
 from gcl_sdk.agents.universal import constants as c
+from gcl_sdk.agents.universal.api import controllers as sdk_controllers
+from gcl_sdk.agents.universal.api import packers
 from gcl_sdk.agents.universal.dm import models
 from gcl_sdk.agents.universal.orch_api import controllers
 
@@ -84,3 +87,40 @@ class TestUniversalAgentsControllerUpdate:
         )
         agent.update.assert_called_once_with()
         assert result is agent
+
+
+class TestUniversalAgentsControllerNodeAccess:
+    def _req_for_node(self, node_uuid):
+        req = mock.MagicMock()
+        info = mock.MagicMock(spec=packers.EncryptionInformation)
+        info.node_uuid = node_uuid
+        req.context.encryption_information = info
+        return req
+
+    def test_get_rejects_foreign_agent(self):
+        node_uuid = sys_uuid.uuid4()
+        other_node = sys_uuid.uuid4()
+        agent = mock.MagicMock(node=other_node)
+        controller = controllers.UniversalAgentsController(
+            self._req_for_node(node_uuid)
+        )
+
+        with (
+            mock.patch.object(
+                sdk_controllers.BaseSdkResourceController, "get", return_value=agent
+            ),
+            pytest.raises(sdk_controllers.AgentAccessDenied),
+        ):
+            controller.get(sys_uuid.uuid4())
+
+    def test_get_allows_own_agent(self):
+        node_uuid = sys_uuid.uuid4()
+        agent = mock.MagicMock(node=node_uuid)
+        controller = controllers.UniversalAgentsController(
+            self._req_for_node(node_uuid)
+        )
+
+        with mock.patch.object(
+            sdk_controllers.BaseSdkResourceController, "get", return_value=agent
+        ):
+            assert controller.get(sys_uuid.uuid4()) is agent

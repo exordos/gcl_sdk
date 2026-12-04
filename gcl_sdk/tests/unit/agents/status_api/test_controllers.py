@@ -17,11 +17,17 @@
 from unittest import mock
 import uuid as sys_uuid
 
+import pytest
 from restalchemy.api import constants as ra_c
 from restalchemy.api import contexts
+from restalchemy.dm import filters as dm_filters
+from restalchemy.storage.sql import orm
 from webob.request import Request
 
 from gcl_sdk.agents.universal import constants as c
+from gcl_sdk.agents.universal.api import controllers as sdk_controllers
+from gcl_sdk.agents.universal.api import crypto
+from gcl_sdk.agents.universal.api import packers
 from gcl_sdk.agents.universal.status_api import controllers
 from gcl_sdk.agents.universal.status_api.dm import models as status_models
 
@@ -84,3 +90,147 @@ class TestUniversalAgentsControllerUpdate:
         )
         agent.update.assert_called_once_with()
         assert result is agent
+
+
+def _encrypted_request(node_uuid, *, method="GET", key=None, body=None, content_type=None):
+    key = key or crypto.generate_key()
+    nonce = crypto.generate_nonce()
+    req = mock.MagicMock()
+    req.method = method
+    req.content_type = (
+        content_type
+        if content_type is not None
+        else packers.ENCRYPTED_JSON_CONTENT_TYPE
+    )
+    req.body = (
+        body
+        if body is not None
+        else crypto.encrypt_chacha20_poly1305(key, b"null", nonce)
+    )
+    info = mock.MagicMock(spec=packers.EncryptionInformation)
+    info.node_uuid = node_uuid
+    info.encryption_key = key
+    info.request_nonce = nonce
+    info.is_requires_encryption.return_value = True
+    req.context.encryption_information = info
+    return req
+
+
+class TestStatusApiNodeAccess:
+    def test_agent_create_and_update_reject_foreign_node(self):
+        node_uuid = sys_uuid.uuid4()
+        other_node = sys_uuid.uuid4()
+        controller = controllers.UniversalAgentsController(
+            _encrypted_request(node_uuid, method="POST")
+        )
+
+        with pytest.raises(sdk_controllers.AgentAccessDenied):
+            controller.create(
+                uuid=sys_uuid.uuid4(),
+                name="agent",
+                node=other_node,
+            )
+
+        with pytest.raises(sdk_controllers.AgentAccessDenied):
+            controller.update(sys_uuid.uuid4(), node=other_node)
+
+    def test_agent_delete_verifies_encrypted_body_and_returns_agent(self):
+        node_uuid = sys_uuid.uuid4()
+        agent = mock.MagicMock(node=node_uuid)
+        bad_req = _encrypted_request(node_uuid, method="DELETE", body=b"invalid")
+        bad_controller = controllers.UniversalAgentsController(bad_req)
+
+        with pytest.raises(sdk_controllers.AgentAccessDenied):
+            bad_controller.delete(sys_uuid.uuid4())
+
+        req = _encrypted_request(node_uuid, method="DELETE")
+        controller = controllers.UniversalAgentsController(req)
+        with mock.patch.object(
+            sdk_controllers.BaseSdkResourceController, "get", return_value=agent
+        ):
+            result = controller.delete(sys_uuid.uuid4())
+
+        agent.delete.assert_called_once_with()
+        assert result is agent
+
+    def test_resources_filter_scopes_to_request_node(self):
+        node_uuid = sys_uuid.uuid4()
+        parent = mock.MagicMock(kind="service")
+        controller = controllers.ResourcesController(_encrypted_request(node_uuid))
+
+        with mock.patch.object(
+            orm.ObjectCollection, "get_all", return_value=[]
+        ) as mock_get_all:
+            controller.filter(parent, filters={})
+
+        mock_get_all.assert_called_once_with(
+            filters={
+                "kind": dm_filters.EQ("service"),
+                "node": dm_filters.EQ(str(node_uuid)),
+            }
+        )
+
+    def test_resources_create_checks_node_kind_and_target(self):
+        node_uuid = sys_uuid.uuid4()
+        other_node = sys_uuid.uuid4()
+        parent = mock.MagicMock(kind="service")
+        controller = controllers.ResourcesController(
+            _encrypted_request(node_uuid, method="POST")
+        )
+
+        with pytest.raises(sdk_controllers.AgentAccessDenied):
+            controller.create(parent, node=other_node)
+
+        with pytest.raises(sdk_controllers.AgentAccessDenied):
+            controller.create(parent, node=node_uuid, kind=mock.MagicMock(kind="other"))
+
+        mismatched_target = mock.MagicMock(uuid=sys_uuid.uuid4(), kind="service")
+        with (
+            mock.patch.object(
+                orm.ObjectCollection,
+                "get_one_or_none",
+                return_value=mismatched_target,
+            ),
+            pytest.raises(sdk_controllers.AgentAccessDenied),
+        ):
+            controller.create(
+                parent,
+                uuid=sys_uuid.uuid4(),
+                res_uuid=sys_uuid.uuid4(),
+                node=node_uuid,
+            )
+
+    def test_resources_get_and_delete_verify_encryption_and_ownership(self):
+        node_uuid = sys_uuid.uuid4()
+        other_node = sys_uuid.uuid4()
+        parent = mock.MagicMock(kind="service")
+
+        bad_controller = controllers.ResourcesController(
+            _encrypted_request(node_uuid, method="GET", body=b"tampered")
+        )
+        with pytest.raises(sdk_controllers.AgentAccessDenied):
+            bad_controller.get(sys_uuid.uuid4(), parent)
+
+        foreign_resource = mock.MagicMock(node=other_node)
+        controller = controllers.ResourcesController(
+            _encrypted_request(node_uuid, method="GET")
+        )
+        with (
+            mock.patch.object(
+                orm.ObjectCollection, "get_one", return_value=foreign_resource
+            ),
+            pytest.raises(sdk_controllers.AgentAccessDenied),
+        ):
+            controller.get(sys_uuid.uuid4(), parent)
+
+        own_resource = mock.MagicMock(node=node_uuid)
+        del_controller = controllers.ResourcesController(
+            _encrypted_request(node_uuid, method="DELETE")
+        )
+        with mock.patch.object(
+            orm.ObjectCollection, "get_one", return_value=own_resource
+        ):
+            result = del_controller.delete(parent, sys_uuid.uuid4())
+
+        own_resource.delete.assert_called_once_with()
+        assert result is own_resource

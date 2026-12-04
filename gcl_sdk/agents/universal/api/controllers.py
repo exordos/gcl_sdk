@@ -15,13 +15,57 @@
 #    under the License.
 
 import base64
+from http import HTTPStatus
+import uuid as sys_uuid
 
+from cryptography.exceptions import InvalidTag
 from restalchemy.api import controllers
+from restalchemy.common import exceptions as ra_exc
 
 from gcl_sdk.agents.universal.api import packers
 
 
+class AgentAccessDenied(ra_exc.RestAlchemyException):
+    code = HTTPStatus.FORBIDDEN
+    message = "The resource is not owned by the requesting node."
+
+
 class SdkEncryptionHeadersMixin:
+    def _encryption_info(self) -> packers.BaseEncryptionInformation | None:
+        context = getattr(self._req, "context", None)
+        info = getattr(context, "encryption_information", None)
+        if isinstance(info, packers.BaseEncryptionInformation):
+            return info
+        return None
+
+    def _request_node_uuid(self) -> sys_uuid.UUID | None:
+        info = self._encryption_info()
+        if info is None or isinstance(info, packers.NoEncryptionInformation):
+            return None
+        return info.node_uuid
+
+    def _require_request_node(self, node) -> None:
+        request_node = self._request_node_uuid()
+        if request_node is not None and str(request_node) != str(node):
+            raise AgentAccessDenied()
+
+    def _verify_encrypted_request(self) -> None:
+        info = self._encryption_info()
+        if (
+            info is None
+            or isinstance(info, packers.NoEncryptionInformation)
+            or not info.is_requires_encryption()
+        ):
+            return
+        if self._req.content_type != packers.ENCRYPTED_JSON_CONTENT_TYPE:
+            raise AgentAccessDenied()
+        # RestAlchemy does not unpack the encrypted SDK body on GET or DELETE.
+        packer = packers.ExordosAgentEncryptedJsonPacker(None, request=self._req)
+        try:
+            packer.unpack(self._req.body)
+        except (InvalidTag, ValueError) as error:
+            raise AgentAccessDenied() from error
+
     def _apply_encryption_headers(self, headers):
         encryption_information = self._req.context.encryption_information
         if not encryption_information.is_requires_encryption():

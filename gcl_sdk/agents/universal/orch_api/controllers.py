@@ -43,6 +43,11 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         ),
     )
 
+    def get(self, uuid: sys_uuid.UUID, **kwargs):
+        agent = super().get(uuid, **kwargs)
+        self._require_request_node(agent.node)
+        return agent
+
     def create(self, **kwargs):
         """Create the agent, always starting it ACTIVE.
 
@@ -51,6 +56,8 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         simply overridden here rather than rejected, so older clients that
         still send one don't break.
         """
+        if "node" in kwargs:
+            self._require_request_node(kwargs["node"])
         kwargs["status"] = c.AgentStatus.ACTIVE.value
         return super().create(**kwargs)
 
@@ -62,6 +69,8 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         so the server activates it here rather than trusting a client-
         supplied `status` value.
         """
+        if "node" in kwargs:
+            self._require_request_node(kwargs["node"])
         kwargs["status"] = c.AgentStatus.ACTIVE.value
         return super().update(uuid, **kwargs)
 
