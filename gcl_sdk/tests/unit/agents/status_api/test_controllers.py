@@ -22,7 +22,7 @@ from restalchemy.api import constants as ra_c
 from restalchemy.api import contexts
 from restalchemy.dm import filters as dm_filters
 from restalchemy.storage.sql import orm
-from webob.request import Request
+from webob import request
 
 from gcl_sdk.agents.universal import constants as c
 from gcl_sdk.agents.universal.api import controllers as sdk_controllers
@@ -33,7 +33,7 @@ from gcl_sdk.agents.universal.status_api.dm import models as status_models
 
 
 def _req_for_method(method):
-    req = Request(environ={})
+    req = request.Request(environ={})
     req.api_context = contexts.RequestContext(req)
     req.api_context.set_active_method(method)
     return req
@@ -92,7 +92,9 @@ class TestUniversalAgentsControllerUpdate:
         assert result is agent
 
 
-def _encrypted_request(node_uuid, *, method="GET", key=None, body=None, content_type=None):
+def _encrypted_request(
+    node_uuid, *, method="GET", key=None, body=None, content_type=None
+):
     key = key or crypto.generate_key()
     nonce = crypto.generate_nonce()
     req = mock.MagicMock()
