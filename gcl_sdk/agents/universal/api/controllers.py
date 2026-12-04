@@ -15,10 +15,10 @@
 #    under the License.
 
 import base64
-from http import HTTPStatus
+import http
 import uuid as sys_uuid
 
-from cryptography.exceptions import InvalidTag
+from cryptography import exceptions as crypto_exc
 from restalchemy.api import controllers
 from restalchemy.common import exceptions as ra_exc
 
@@ -26,7 +26,7 @@ from gcl_sdk.agents.universal.api import packers
 
 
 class AgentAccessDenied(ra_exc.RestAlchemyException):
-    code = HTTPStatus.FORBIDDEN
+    code = http.HTTPStatus.FORBIDDEN
     message = "The resource is not owned by the requesting node."
 
 
@@ -66,7 +66,7 @@ class SdkEncryptionHeadersMixin:
         packer = packers.ExordosAgentEncryptedJsonPacker(None, request=self._req)
         try:
             packer.unpack(self._req.body)
-        except (InvalidTag, ValueError) as error:
+        except (crypto_exc.InvalidTag, ValueError) as error:
             raise AgentAccessDenied() from error
 
     def _apply_encryption_headers(self, headers):
