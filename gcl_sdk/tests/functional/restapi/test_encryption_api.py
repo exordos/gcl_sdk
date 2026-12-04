@@ -53,6 +53,23 @@ def encryption_key_factory():
     return _factory
 
 
+def build_encrypted_get(node_uuid: sys_uuid.UUID):
+    key = base64.b64decode(
+        models.NodeEncryptionKey.objects.get_one(
+            filters={"uuid": str(node_uuid)}
+        ).private_key.encode()
+    )
+    nonce = sdk_crypto.generate_nonce()
+    body = sdk_crypto.encrypt_chacha20_poly1305(key, b"null", nonce)
+    headers = {
+        packers.EXORDOS_NODE_UUID_HEADER: str(node_uuid),
+        packers.EXORDOS_NONCE_HEADER: base64.b64encode(nonce).decode(),
+        "Accept": "application/json",
+        "Content-Type": packers.ENCRYPTED_JSON_CONTENT_TYPE,
+    }
+    return body, headers
+
+
 def build_encryption_headers(node_uuid: sys_uuid.UUID, content_type: str):
     nonce = sdk_crypto.generate_nonce()
     return {
@@ -196,10 +213,7 @@ class TestEncryptedOrchApi:
             datetime.timezone.utc
         ) - datetime.timedelta(hours=1)
         node_uuid = encryption_key_factory(disabled_until)
-        headers = build_encryption_headers(
-            node_uuid,
-            packers.ENCRYPTED_JSON_CONTENT_TYPE,
-        )
+        body, headers = build_encrypted_get(node_uuid)
 
         agent_uuid = sys_uuid.uuid4()
         agent = models.UniversalAgent(
@@ -211,7 +225,7 @@ class TestEncryptedOrchApi:
 
         url = urllib_parse.urljoin(orch_api.base_url, f"agents/{agent_uuid}")
 
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, data=body)
 
         assert response.status_code == 200
 
@@ -289,10 +303,7 @@ class TestEncryptedStatusApi:
             datetime.timezone.utc
         ) - datetime.timedelta(hours=1)
         node_uuid = encryption_key_factory(disabled_until)
-        headers = build_encryption_headers(
-            node_uuid,
-            packers.ENCRYPTED_JSON_CONTENT_TYPE,
-        )
+        body, headers = build_encrypted_get(node_uuid)
 
         agent_uuid = sys_uuid.uuid4()
         agent = models.UniversalAgent(
@@ -304,7 +315,7 @@ class TestEncryptedStatusApi:
 
         url = urllib_parse.urljoin(status_api.base_url, f"agents/{agent_uuid}")
 
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, data=body)
 
         assert response.status_code == 200
         assert response.headers["Content-Type"] == (packers.ENCRYPTED_JSON_CONTENT_TYPE)

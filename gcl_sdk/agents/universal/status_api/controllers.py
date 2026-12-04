@@ -56,6 +56,9 @@ class ResourcesController(sdk_controllers.BaseSdkNestedResourceController):
         return models.Resource.objects.get_all(filters=query_filters)
 
     def create(self, parent_resource: models.KindModel, **kwargs):
+        request_node = self._request_node_uuid()
+        if request_node is not None and kwargs.get("node") is None:
+            kwargs["node"] = request_node
         self._require_request_node(kwargs.get("node"))
         kind = parent_resource.kind
         if kwargs.get("kind", parent_resource).kind != kind:
@@ -102,7 +105,9 @@ class ResourcesController(sdk_controllers.BaseSdkNestedResourceController):
         self._verify_encrypted_request()
         resource = self.get(uuid, parent_resource)
         resource.delete()
-        return resource
+        if self._is_encryption_required():
+            return resource
+        return None
 
 
 class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
@@ -123,7 +128,17 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         ),
     )
 
+    def filter(self, filters, order_by=None):
+        self._verify_encrypted_request()
+        request_node = self._request_node_uuid()
+        if request_node is not None:
+            filters = dict(filters or {})
+            filters["node"] = dm_filters.EQ(str(request_node))
+        return super().filter(filters=filters, order_by=order_by)
+
     def get(self, uuid: sys_uuid.UUID, **kwargs):
+        if self._req.method == "GET":
+            self._verify_encrypted_request()
         agent = super().get(uuid, **kwargs)
         self._require_request_node(agent.node)
         return agent
@@ -158,7 +173,9 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         self._verify_encrypted_request()
         agent = self.get(uuid)
         agent.delete()
-        return agent
+        if self._is_encryption_required():
+            return agent
+        return None
 
 
 class NodeVerifierController(sdk_controllers.BaseSdkResourceController):

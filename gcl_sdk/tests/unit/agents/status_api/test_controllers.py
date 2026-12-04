@@ -134,6 +134,55 @@ class TestStatusApiNodeAccess:
         with pytest.raises(sdk_controllers.AgentAccessDenied):
             controller.update(sys_uuid.uuid4(), node=other_node)
 
+    def test_agent_and_resource_update_without_node_reject_foreign_owner(self):
+        node_uuid = sys_uuid.uuid4()
+        other_node = sys_uuid.uuid4()
+
+        foreign_agent = mock.MagicMock(node=other_node)
+        agent_ctrl = controllers.UniversalAgentsController(
+            _encrypted_request(node_uuid, method="PUT")
+        )
+        with (
+            mock.patch.object(
+                sdk_controllers.BaseSdkResourceController,
+                "get",
+                return_value=foreign_agent,
+            ),
+            pytest.raises(sdk_controllers.AgentAccessDenied),
+        ):
+            agent_ctrl.update(sys_uuid.uuid4(), name="hijack")
+        foreign_agent.update_dm.assert_not_called()
+
+        foreign_resource = mock.MagicMock(node=other_node)
+        parent = mock.MagicMock(kind="service")
+        res_ctrl = controllers.ResourcesController(
+            _encrypted_request(node_uuid, method="PUT")
+        )
+        with (
+            mock.patch.object(
+                orm.ObjectCollection, "get_one", return_value=foreign_resource
+            ),
+            pytest.raises(sdk_controllers.AgentAccessDenied),
+        ):
+            res_ctrl.update(parent, sys_uuid.uuid4(), status="ACTIVE")
+        foreign_resource.update_dm.assert_not_called()
+
+    def test_resources_create_defaults_missing_node_to_request_node(self):
+        node_uuid = sys_uuid.uuid4()
+        parent = mock.MagicMock(kind="service")
+        controller = controllers.ResourcesController(
+            _encrypted_request(node_uuid, method="POST")
+        )
+
+        with mock.patch.object(
+            sdk_controllers.BaseSdkNestedResourceController,
+            "create",
+            return_value="created",
+        ) as mock_create:
+            assert controller.create(parent, uuid=sys_uuid.uuid4()) == "created"
+
+        assert mock_create.call_args.kwargs["node"] == node_uuid
+
     def test_agent_delete_verifies_encrypted_body_and_returns_agent(self):
         node_uuid = sys_uuid.uuid4()
         agent = mock.MagicMock(node=node_uuid)

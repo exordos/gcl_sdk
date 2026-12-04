@@ -49,13 +49,16 @@ class SdkEncryptionHeadersMixin:
         if request_node is not None and str(request_node) != str(node):
             raise AgentAccessDenied()
 
-    def _verify_encrypted_request(self) -> None:
+    def _is_encryption_required(self) -> bool:
         info = self._encryption_info()
-        if (
-            info is None
-            or isinstance(info, packers.NoEncryptionInformation)
-            or not info.is_requires_encryption()
-        ):
+        return (
+            info is not None
+            and not isinstance(info, packers.NoEncryptionInformation)
+            and info.is_requires_encryption()
+        )
+
+    def _verify_encrypted_request(self) -> None:
+        if not self._is_encryption_required():
             return
         if self._req.content_type != packers.ENCRYPTED_JSON_CONTENT_TYPE:
             raise AgentAccessDenied()

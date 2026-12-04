@@ -90,10 +90,12 @@ class TestUniversalAgentsControllerUpdate:
 
 
 class TestUniversalAgentsControllerNodeAccess:
-    def _req_for_node(self, node_uuid):
+    def _req_for_node(self, node_uuid, *, method="GET"):
         req = mock.MagicMock()
+        req.method = method
         info = mock.MagicMock(spec=packers.EncryptionInformation)
         info.node_uuid = node_uuid
+        info.is_requires_encryption.return_value = False
         req.context.encryption_information = info
         return req
 
@@ -124,3 +126,33 @@ class TestUniversalAgentsControllerNodeAccess:
             sdk_controllers.BaseSdkResourceController, "get", return_value=agent
         ):
             assert controller.get(sys_uuid.uuid4()) is agent
+
+    def test_get_payload_rejects_foreign_agent(self):
+        node_uuid = sys_uuid.uuid4()
+        other_node = sys_uuid.uuid4()
+        agent = mock.MagicMock(node=other_node)
+        controller = controllers.UniversalAgentsController(
+            self._req_for_node(node_uuid)
+        )
+
+        with pytest.raises(sdk_controllers.AgentAccessDenied):
+            controller.get_payload.do_get(controller, agent)
+
+    def test_update_without_node_rejects_foreign_agent(self):
+        node_uuid = sys_uuid.uuid4()
+        other_node = sys_uuid.uuid4()
+        agent = mock.MagicMock(node=other_node)
+        controller = controllers.UniversalAgentsController(
+            self._req_for_node(node_uuid, method="PUT")
+        )
+
+        with (
+            mock.patch.object(
+                sdk_controllers.BaseSdkResourceController, "get", return_value=agent
+            ),
+            pytest.raises(sdk_controllers.AgentAccessDenied),
+        ):
+            controller.update(sys_uuid.uuid4(), name="hijack")
+
+        agent.update_dm.assert_not_called()
+        agent.update.assert_not_called()
