@@ -773,20 +773,14 @@ def egress_exp_rt(as_number: str, vni: int) -> str:
     """Host-unique, imported-by-nobody export RT for the egress leg.
 
     Otherwise local and remote copies of the prefix form an ECMP group and
-    egress hairpins through a foreign host (decision 6). Built from the low
-    two octets of the underlay address: unique only within a /16.
+    egress hairpins through a foreign host (decision 6). Hashes the full
+    underlay IPv4 address (or hostname) together with the full VNI into the
+    31-bit high-bit-set space so hosts across different /16 underlays and
+    VNIs 32768 apart do not collide.
     """
     try:
         out = sh.ip("-json", "route", "get", base.DEFAULT_ROUTE_PROBE_IP)
-        octets = json.loads(out)[0]["prefsrc"].split(".")
-        host = (int(octets[2]) << 8) | int(octets[3])
-        if int(octets[0]) or int(octets[1]):
-            LOG.debug(
-                "evpn: egress RT identifies this host by %s.%s only; hosts of "
-                "this fabric outside the same /16 can collide",
-                octets[2],
-                octets[3],
-            )
+        host_key = str(json.loads(out)[0]["prefsrc"])
     except (
         subprocess.CalledProcessError,
         FileNotFoundError,
@@ -795,8 +789,41 @@ def egress_exp_rt(as_number: str, vni: int) -> str:
         TypeError,
         ValueError,
     ):
-        host = zlib.crc32(socket.gethostname().encode()) & 0xFFFF
-    return "%s:%d" % (as_number, 0x80000000 | (host << 15) | (vni & 0x7FFF))
+        host_key = socket.gethostname()
+    digest = zlib.crc32(f"{host_key}:{vni}".encode()) & 0x7FFFFFFF
+    return "%s:%d" % (as_number, 0x80000000 | digest)
+
+
+def _ofports_in_use() -> set[int]:
+    """Assigned OVS ofport numbers on this host; empty if unreadable."""
+    out = sh.try_run(
+        [base.OVSVSCTL_BIN, "--bare", "--columns=ofport", "list", "Interface"]
+    )
+    if not out:
+        return set()
+    return {int(tok) for tok in out.split() if tok.isdigit()}
+
+
+def egress_ofport_request(vni: int) -> int:
+    """Pick a high, collision-free ofport_request for ``gw<vni>-br``.
+
+    Starts at ``EGRESS_OFPORT_BASE + vni % 10000`` and probes upward if
+    another interface already holds that ofport (e.g. two VNIs congruent
+    mod 10000 on the same host).
+    """
+    used = _ofports_in_use()
+    candidate = base.EGRESS_OFPORT_BASE + (vni % 10000)
+    limit = 65279
+    while candidate in used and candidate <= limit:
+        candidate += 1
+    if candidate > limit:
+        for slot in range(
+            base.EGRESS_OFPORT_BASE, base.EGRESS_OFPORT_BASE + (vni % 10000)
+        ):
+            if slot not in used:
+                return slot
+        raise driver_exc.InvalidDataPlaneObjectError(obj={"vni": vni})
+    return candidate
 
 
 def egress_port_path(vni: int, port_uuid: object) -> str:
@@ -1035,7 +1062,7 @@ def ensure_vni_egress(
         "set",
         "interface",
         gw_br,
-        "ofport_request=%d" % (base.EGRESS_OFPORT_BASE + vni % 10000),
+        "ofport_request=%d" % egress_ofport_request(vni),
     )
     # Transfer leg to the root namespace + double NAT
     sh.ip("link", "add", upl, "type", "veth", "peer", "name", upl_ns)
