@@ -4122,3 +4122,161 @@ def test_withdrawing_last_nf_writer_restores_surviving_settings(dirs):
     second.delete_from_dp()
     path = dirs / "nf" / "10005" / "nf-dns.json"
     assert json.loads(path.read_text())["zone_suffix"] == "first"
+
+
+def test_host_installs_vxlan_fastpath_rules_and_drops_stale(dirs):
+    host = _host()
+    calls = []
+    stale_raw = (
+        "-A PREROUTING -d 10.77.0.9/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j NOTRACK\n"
+    )
+    stale_filter = (
+        "-A INPUT -d 10.77.0.9/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j ACCEPT\n"
+    )
+
+    def run(cmd):
+        calls.append(cmd)
+        if cmd[0] == base.IPTABLES_BIN and "-C" in cmd:
+            raise subprocess.CalledProcessError(1, cmd)
+        if cmd[0] == base.IPTABLES_SAVE_BIN:
+            return stale_raw if "raw" in cmd else stale_filter
+        return _host_run(cmd)
+
+    with mock.patch.object(sh, "run", side_effect=run):
+        host.dump_to_dp()
+
+    inserts = [
+        c
+        for c in calls
+        if c[0] == base.IPTABLES_BIN and "-I" in c and hostns.VXLAN_FASTPATH_TAG in c
+    ]
+    assert len(inserts) == 4
+    assert any(
+        "raw" in c
+        and "PREROUTING" in c
+        and "-d" in c
+        and "10.77.0.11" in c
+        and "NOTRACK" in c
+        for c in inserts
+    )
+    assert any(
+        "raw" in c
+        and "OUTPUT" in c
+        and "-s" in c
+        and "10.77.0.11" in c
+        and "NOTRACK" in c
+        for c in inserts
+    )
+    assert any(
+        "filter" in c
+        and "INPUT" in c
+        and "-d" in c
+        and "10.77.0.11" in c
+        and "ACCEPT" in c
+        for c in inserts
+    )
+    assert any(
+        "filter" in c
+        and "OUTPUT" in c
+        and "-s" in c
+        and "10.77.0.11" in c
+        and "ACCEPT" in c
+        for c in inserts
+    )
+
+    deletes = [
+        c
+        for c in calls
+        if c[0] == base.IPTABLES_BIN and "-D" in c and hostns.VXLAN_FASTPATH_TAG in c
+    ]
+    assert len(deletes) == 2
+    assert all("10.77.0.9/32" in c for c in deletes)
+    # Install before remove: every insert happens before stale cleanup.
+    last_insert = max(i for i, c in enumerate(calls) if c in inserts)
+    first_delete = min(i for i, c in enumerate(calls) if c in deletes)
+    assert last_insert < first_delete
+
+
+def test_host_delete_removes_vxlan_fastpath_rules(dirs):
+    host = _host()
+    calls = []
+    saved_raw = (
+        "-A PREROUTING -d 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j NOTRACK\n"
+        "-A OUTPUT -s 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j NOTRACK\n"
+    )
+    saved_filter = (
+        "-A INPUT -d 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j ACCEPT\n"
+        "-A OUTPUT -s 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j ACCEPT\n"
+    )
+
+    def run(cmd):
+        calls.append(cmd)
+        if cmd[0] == base.IPTABLES_SAVE_BIN:
+            return saved_raw if "raw" in cmd else saved_filter
+        return ""
+
+    with mock.patch.object(sh, "run", side_effect=run):
+        host.delete_from_dp()
+
+    deletes = [
+        c
+        for c in calls
+        if c[0] == base.IPTABLES_BIN and "-D" in c and hostns.VXLAN_FASTPATH_TAG in c
+    ]
+    assert len(deletes) == 4
+
+
+def test_host_restore_notices_missing_vxlan_fastpath(dirs):
+    host = _host()
+    with mock.patch.object(sh, "run", side_effect=_host_run):
+        host.dump_to_dp()
+    with _dp_with(host, vxlan_fastpath={"10.77.0.11"}):
+        host.restore_from_dp()
+    with _dp_with(host, vxlan_fastpath=None):
+        host.restore_from_dp()
+    with _dp_with(host, vxlan_fastpath=set()):
+        with pytest.raises(driver_exc.InvalidDataPlaneObjectError):
+            host.restore_from_dp()
+
+
+def test_vxlan_fastpath_ips_requires_all_four_rules():
+    raw_full = (
+        "-A PREROUTING -d 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j CT --notrack\n"
+        "-A OUTPUT -s 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j NOTRACK\n"
+    )
+    filter_full = (
+        "-A INPUT -d 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j ACCEPT\n"
+        "-A OUTPUT -s 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j ACCEPT\n"
+    )
+
+    def _run_full(cmd):
+        return raw_full if "raw" in cmd else filter_full
+
+    with mock.patch.object(sh, "run", side_effect=_run_full):
+        assert hostns.vxlan_fastpath_ips() == {"10.77.0.11"}
+
+    # Missing filter OUTPUT -> not counted as installed
+    filter_partial = (
+        "-A INPUT -d 10.77.0.11/32 -p udp -m udp --dport 4789 "
+        "-m comment --comment evpn-vxlan-fastpath -j ACCEPT\n"
+    )
+    with mock.patch.object(
+        sh, "run", side_effect=lambda c: raw_full if "raw" in c else filter_partial
+    ):
+        assert hostns.vxlan_fastpath_ips() == set()
+
+    # Unreadable iptables-save -> None (never reported as drift)
+    with mock.patch.object(
+        sh, "run", side_effect=subprocess.CalledProcessError(1, ["iptables-save"])
+    ):
+        assert hostns.vxlan_fastpath_ips() is None
