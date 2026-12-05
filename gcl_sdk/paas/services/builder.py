@@ -121,6 +121,15 @@ class PaaSBuilder(builder.UniversalBuilderService):
         """
         return paas_collection.targets()
 
+    def actualize_paas_objects_source_tracked(
+        self,
+        instance: ua_models.InstanceWithDerivativesMixin,
+        tracked_instances: tp.Collection[ua_models.InstanceMixin],
+        paas_collection: PaaSCollection,
+    ) -> tp.Collection[ua_models.TargetResourceKindAwareMixin]:
+        """Actualize the PaaS objects when tracked instances change."""
+        return self.actualize_paas_objects(instance, paas_collection)
+
     def create_instance_derivatives(
         self, instance: ua_models.InstanceWithDerivativesMixin
     ) -> tp.Collection[ua_models.TargetResourceKindAwareMixin]:
@@ -200,6 +209,25 @@ class PaaSBuilder(builder.UniversalBuilderService):
         )
 
         return self.actualize_paas_objects_source_data_plane(instance, paas_collection)
+
+    def actualize_derivatives_with_outdated_tracked(
+        self,
+        instance: ua_models.InstanceWithDerivativesMixin,
+        tracked_instances: tp.Collection[ua_models.InstanceMixin],
+        derivative_pairs: tp.Collection[
+            tuple[
+                ua_models.TargetResourceKindAwareMixin,  # The target resource
+                ua_models.TargetResourceKindAwareMixin | None,  # The actual resource
+            ]
+        ],
+    ) -> tp.Collection[ua_models.TargetResourceKindAwareMixin]:
+        """Actualize PaaS derivatives when tracked instances change."""
+        paas_collection = PaaSCollection(
+            paas_objects=tuple(PaaSResourcePair(*p) for p in derivative_pairs),
+        )
+        return self.actualize_paas_objects_source_tracked(
+            instance, tracked_instances, paas_collection
+        )
 
     def track_outdated_master_full_hash_instances(self) -> bool:
         """Track outdated master full hash instances."""
