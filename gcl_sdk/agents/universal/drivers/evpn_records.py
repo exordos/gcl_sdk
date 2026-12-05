@@ -122,28 +122,52 @@ def is_settled(stamps, now_ns=None):
     return all(s is None or now_ns - s[0] >= SETTLE_NS for s in stamps)
 
 
+DEFAULT_CHECK_INTERVAL = 0.5
+
+
 class DirCache:
     """What a VNI's directory says, re-read only when its stamp moves.
 
     Stamps cover the directory (writes are temp+rename) plus any file read
     out of, so an in-place rewrite is seen too. Unsettled stamps are not kept.
+    Stat checks are throttled to at most once per ``check_interval`` seconds
+    per ``(directory, key)`` so packet loops do not stat on every frame.
     """
 
-    def __init__(self):
+    def __init__(self, check_interval: float = DEFAULT_CHECK_INTERVAL):
         self._lock = threading.Lock()
         self._state = {}
+        self._check_interval = check_interval
+
+    def invalidate(self, directory=None):
+        with self._lock:
+            if directory is None:
+                self._state.clear()
+            else:
+                for k in [k for k in self._state if k[0] == directory]:
+                    self._state.pop(k, None)
 
     def get(self, directory, key, load, watch=()):
+        now = time.monotonic()
+        with self._lock:
+            cached = self._state.get((directory, key))
+            if (
+                cached is not None
+                and self._check_interval > 0
+                and now - cached[0] < self._check_interval
+            ):
+                return cached[2]
         stamps = tuple(stamp(p) for p in (directory,) + tuple(watch))
         with self._lock:
             cached = self._state.get((directory, key))
-            if cached is not None and cached[0] == stamps:
-                return cached[1]
+            if cached is not None and cached[1] == stamps:
+                self._state[(directory, key)] = (now, stamps, cached[2])
+                return cached[2]
         settled = is_settled(stamps)
         value = load(directory)
         with self._lock:
             if settled:
-                self._state[(directory, key)] = (stamps, value)
+                self._state[(directory, key)] = (now, stamps, value)
             else:
                 self._state.pop((directory, key), None)
         return value
