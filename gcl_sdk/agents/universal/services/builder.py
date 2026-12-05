@@ -40,6 +40,12 @@ class UniversalBuilderService(
 ):
     """The universal builder service."""
 
+    # Select tracked changes that should run the regular instance update.
+    should_update_on_tracked_change: (
+        tp.Callable[[models.InstanceMixin, tp.Collection[models.InstanceMixin]], bool]
+        | None
+    ) = None
+
     def __init__(
         self,
         instance_model: type[models.InstanceMixin],
@@ -1504,11 +1510,33 @@ class UniversalBuilderService(
         if len(outdated) == 0:
             return
 
+        should_update = self.should_update_on_tracked_change
+        watcher_versions = {}
+        if should_update is not None:
+            watcher_versions = {
+                resource.ri: resource.updated_at
+                for resource in models.TargetResource.objects.get_all(
+                    filters={
+                        "kind": dm_filters.EQ(kind),
+                        "uuid": dm_filters.In(ri.uuid for ri in outdated),
+                    },
+                    order_by={"res_uuid": "asc"},
+                    locked=True,
+                )
+            }
+
         # Fetch tracked resources of instances to actualize them later
         tracked_resource_map = models.TrackedResource.fetch_by_watcher_kind(
             kind,
             uuids={ri.uuid for ri in outdated},
         )
+        tracked_versions = {}
+        if should_update is not None:
+            tracked_versions = {
+                row.uuid: row.tracked_at
+                for rows in tracked_resource_map.values()
+                for row in rows
+            }
 
         # Fetch all instances
         instances = {
@@ -1517,6 +1545,8 @@ class UniversalBuilderService(
                 filters={
                     "uuid": dm_filters.In({ri.uuid for ri in outdated}),
                 },
+                order_by={"uuid": "asc"} if should_update is not None else None,
+                locked=should_update is not None,
             )
         }
 
@@ -1533,6 +1563,13 @@ class UniversalBuilderService(
         tracked_instance_classes_map = {}
         # for o in outdated:
         for o in itertools.chain.from_iterable(outdated.values()):
+            watcher = o.tracked_resource.watcher
+            if should_update is not None and (
+                watcher_versions.get(watcher.ri) != watcher.updated_at
+                or tracked_versions.get(o.uuid) != o.tracked_at
+            ):
+                continue
+
             # Not clear how it can be None
             instance = instances.get(o.tracked_resource.watcher_ri)
             if instance is None:
@@ -1592,10 +1629,40 @@ class UniversalBuilderService(
                 outdated_map[outdated_key][0].append(instance)
                 outdated_map[outdated_key][1].append(o)
 
+        derivatives = {}
+        if (
+            should_update is not None
+            and outdated_map
+            and self._instance_model._has_model_derivatives()
+        ):
+            derivatives = self._get_resources_by_masters(
+                r.uuid for _, r in outdated_map
+            )
+
         # Actualize instances with outdated tracked instances
         for (instance, tgt_resource), tracked in outdated_map.items():
             tracked_instances, tracked_outdated = tracked
+            tracked_resources = tracked_resource_map.get(tgt_resource.ri, [])
             try:
+                if should_update is not None and should_update(
+                    instance, tracked_instances
+                ):
+                    if not self.can_update_instance_resource(instance, tgt_resource):
+                        continue
+                    with sql_utils.savepoint():
+                        self.actualize_instance_with_outdated_tracked(
+                            instance, tracked_instances
+                        )
+                        self._actualize_updated_instance(
+                            instance,
+                            tgt_resource,
+                            derivatives.get(tgt_resource.uuid, ()),
+                            tracked_resources,
+                        )
+                        for t in tracked_outdated:
+                            t.mark_as_actualized()
+                    continue
+
                 new_tracked_ris = self._actualize_instance_with_outdated_tracked(
                     instance,
                     tgt_resource,
@@ -1605,7 +1672,7 @@ class UniversalBuilderService(
                 # Actualize tracked resources
                 self._actualize_tracked_resources(
                     instance,
-                    tracked_resource_map.get(tgt_resource.ri, []),
+                    tracked_resources,
                     new_tracked_ris,
                 )
 
