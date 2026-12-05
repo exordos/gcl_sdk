@@ -1853,3 +1853,40 @@ def test_boot_transport_follows_the_route_even_on_a_custom_backend_port(
     request = seen["request"]
     assert b"sentinel" not in request.data
     assert request.selector == boot_identity.RELAY_PATH
+
+
+def test_dir_cache_throttles_stat_within_check_interval(tmp_path):
+    from gcl_sdk.agents.universal.drivers import evpn_records
+
+    f = tmp_path / "rec.json"
+    f.write_text('{"v": 1}')
+    cache = evpn_records.DirCache(check_interval=0.5)
+    now = [100.0]
+    loads = [0]
+
+    def load(d):
+        loads[0] += 1
+        return (tmp_path / "rec.json").read_text()
+
+    with (
+        mock.patch.object(evpn_records.time, "monotonic", side_effect=lambda: now[0]),
+        mock.patch.object(evpn_records, "is_settled", return_value=True),
+        mock.patch.object(evpn_records, "stamp", wraps=evpn_records.stamp) as m_stamp,
+    ):
+        assert cache.get(str(tmp_path), "k", load, watch=(str(f),)) == '{"v": 1}'
+        first_stats = m_stamp.call_count
+        assert first_stats == 2
+        assert loads[0] == 1
+
+        # Within check_interval: no stat() calls at all.
+        now[0] = 100.2
+        assert cache.get(str(tmp_path), "k", load, watch=(str(f),)) == '{"v": 1}'
+        assert m_stamp.call_count == first_stats
+        assert loads[0] == 1
+
+        # After check_interval: stat() runs and sees the updated file.
+        f.write_text('{"v": 20}')
+        now[0] = 100.6
+        assert cache.get(str(tmp_path), "k", load, watch=(str(f),)) == '{"v": 20}'
+        assert m_stamp.call_count == first_stats + 2
+        assert loads[0] == 2
