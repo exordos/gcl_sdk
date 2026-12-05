@@ -278,6 +278,20 @@ class UniversalBuilderService(
             tracked_instances: The tracked instances that are changed.
         """
 
+    def actualize_derivatives_with_outdated_tracked(
+        self,
+        instance: models.InstanceWithDerivativesMixin,
+        tracked_instances: tp.Collection[models.InstanceMixin],
+        derivative_pairs: tp.Collection[
+            tuple[
+                models.TargetResourceKindAwareMixin,  # The target resource
+                models.TargetResourceKindAwareMixin | None,  # The actual resource
+            ]
+        ],
+    ) -> tp.Collection[models.TargetResourceKindAwareMixin]:
+        """Actualize instance derivatives when tracked instances change."""
+        return tuple(p[0] for p in derivative_pairs)
+
     def can_delete_instance_resource(self, resource: models.TargetResource) -> bool:
         """The hook to check if the instance can be deleted.
 
@@ -486,8 +500,8 @@ class UniversalBuilderService(
 
         # Remove outdated tracked resources
         for tracked in current_tracked.keys() - target_tracked:
-            tracked.tracked_resource.delete()
-            LOG.debug("Tracked resource %s removed", tracked.uuid)
+            current_tracked[tracked].delete()
+            LOG.debug("Tracked resource %s removed", current_tracked[tracked].uuid)
 
     def _actualize_resource_hash_status(
         self,
@@ -1449,6 +1463,7 @@ class UniversalBuilderService(
         instance: models.InstanceMixin,
         target_resource: models.TargetResource,
         tracked_instances: tp.Collection[models.InstanceMixin],
+        derivatives: tp.Collection[models.ResourcePair] = (),
     ) -> frozenset[models.RI]:
         """Actualize instance with outdated tracked instances.
 
@@ -1456,12 +1471,39 @@ class UniversalBuilderService(
         tracked instances. See `_actualize_instances_with_outdated_tracked`
         for more details.
         """
-        # NOTE(akremenetsky): Start with lightweight implementation first.
-        # No derivatives for now, just update the instance with
-        # the tracked instances.
-
-        # Hook to actualize instance.
-        self.actualize_instance_with_outdated_tracked(instance, tracked_instances)
+        if self._instance_model._has_model_derivatives():
+            current_derivatives = tuple(
+                (
+                    self._instance_model.derivative_model(t.kind).from_ua_resource(t),
+                    (
+                        self._instance_model.derivative_model(a.kind).from_ua_resource(
+                            a
+                        )
+                        if a is not None
+                        else None
+                    ),
+                )
+                for t, a in derivatives
+            )
+            new_derivatives = self.actualize_derivatives_with_outdated_tracked(
+                instance, tracked_instances, current_derivatives
+            )
+            new_target_resources = []
+            for d in new_derivatives:
+                new_tgt_resource = d.to_ua_resource(master=target_resource.uuid)
+                if isinstance(d, models.SchedulableToAgentMixin):
+                    self._schedule_to_ua_agent(d, new_tgt_resource)
+                new_target_resources.append(new_tgt_resource)
+            target_resources = self._actualize_derivative_target_resources(
+                frozenset(new_target_resources),
+                frozenset(d for d, _ in derivatives),
+            )
+            self.post_update_instance_resource(
+                instance, target_resource, target_resources
+            )
+        else:
+            # Hook to actualize instance.
+            self.actualize_instance_with_outdated_tracked(instance, tracked_instances)
 
         # Refresh tracked instances
         new_tracked_instances = instance.get_normalized_tracked_resources()
@@ -1469,10 +1511,10 @@ class UniversalBuilderService(
         # Save the instance if some changes occurred.
         instance.save()
 
-        # FIXME(akremenetsky): Should we update status of the target resource?
-
-        # Commit the tracked_at timestamp
+        # Commit the tracked_at timestamp and status
         target_resource.tracked_at = instance.updated_at
+        if hasattr(instance, "status"):
+            target_resource.status = instance.status
         target_resource.update()
 
         LOG.info(
@@ -1592,14 +1634,24 @@ class UniversalBuilderService(
                 outdated_map[outdated_key][0].append(instance)
                 outdated_map[outdated_key][1].append(o)
 
+        # Fetch derivatives if the model class has derivatives
+        if self._instance_model._has_model_derivatives() and outdated_map:
+            derivative_map = self._get_resources_by_masters(
+                r.uuid for _, r in outdated_map
+            )
+        else:
+            derivative_map = {}
+
         # Actualize instances with outdated tracked instances
         for (instance, tgt_resource), tracked in outdated_map.items():
             tracked_instances, tracked_outdated = tracked
+            derivatives = derivative_map.get(tgt_resource.uuid, ())
             try:
                 new_tracked_ris = self._actualize_instance_with_outdated_tracked(
                     instance,
                     tgt_resource,
                     tracked_instances,
+                    derivatives,
                 )
 
                 # Actualize tracked resources
