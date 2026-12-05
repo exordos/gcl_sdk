@@ -4280,3 +4280,32 @@ def test_vxlan_fastpath_ips_requires_all_four_rules():
         sh, "run", side_effect=subprocess.CalledProcessError(1, ["iptables-save"])
     ):
         assert hostns.vxlan_fastpath_ips() is None
+
+
+def test_egress_exp_rt_distinguishes_different_underlay_slash16_and_vni_mod32768():
+    def run_for(ip):
+        def run(cmd):
+            if cmd[0] == base.IP_BIN and "route" in cmd:
+                return json.dumps([{"prefsrc": ip}])
+            return ""
+
+        return run
+
+    with mock.patch.object(sh, "run", side_effect=run_for("10.21.0.1")):
+        rt_a = hostns.egress_exp_rt("65001", 10000)
+        rt_vni_shifted = hostns.egress_exp_rt("65001", 10000 + 32768)
+    with mock.patch.object(sh, "run", side_effect=run_for("10.22.0.1")):
+        rt_b = hostns.egress_exp_rt("65001", 10000)
+    assert rt_a != rt_b
+    assert rt_a != rt_vni_shifted
+    for rt in (rt_a, rt_b, rt_vni_shifted):
+        num = int(rt.split(":")[1])
+        assert 0x80000000 <= num < 2**32
+
+
+def test_egress_ofport_request_avoids_mod10000_collision():
+    preferred = base.EGRESS_OFPORT_BASE + (10005 % 10000)
+    with mock.patch.object(sh, "run", side_effect=lambda c: f"1\n2\n{preferred}\n"):
+        chosen = hostns.egress_ofport_request(20005)
+    assert chosen != preferred
+    assert chosen == preferred + 1
