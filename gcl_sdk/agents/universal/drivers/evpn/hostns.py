@@ -405,6 +405,11 @@ TRANSFER_FORWARD_TAG = "evpn-transfer-forward"
 PUBLISHED_TAG = "evpn-published"
 
 
+# Root raw/filter bypass for VXLAN underlay UDP packets so they skip
+# conntrack and host INPUT/OUTPUT chains (e.g. libvirt/docker).
+VXLAN_FASTPATH_TAG = "evpn-vxlan-fastpath"
+
+
 def published_addresses() -> list:
     """What this host was last told the installation publishes."""
     try:
@@ -1272,6 +1277,124 @@ def forwarded_vnis() -> set | None:
         if found:
             legs.setdefault(int(found.group(1)), set()).add(line.split()[2])
     return {vni for vni, seen in legs.items() if seen == {"-i", "-o"}}
+
+
+_FASTPATH_ADDR_RE = re.compile(r"-(?:s|d) (\d+\.\d+\.\d+\.\d+)(?:/32)?\b")
+_FASTPATH_DPORT_RE = re.compile(r"--dport (\d+)\b")
+
+
+def _vxlan_fastpath_rules(source_ip: str) -> list[tuple[str, str, list[str]]]:
+    """Root raw NOTRACK + filter ACCEPT rules for this host's VXLAN VTEP."""
+    port = str(base.VXLAN_UDP_PORT)
+    comment = ["-m", "comment", "--comment", VXLAN_FASTPATH_TAG]
+    return [
+        (
+            "raw",
+            "PREROUTING",
+            ["-d", source_ip, "-p", "udp", "--dport", port, *comment, "-j", "NOTRACK"],
+        ),
+        (
+            "raw",
+            "OUTPUT",
+            ["-s", source_ip, "-p", "udp", "--dport", port, *comment, "-j", "NOTRACK"],
+        ),
+        (
+            "filter",
+            "INPUT",
+            ["-d", source_ip, "-p", "udp", "--dport", port, *comment, "-j", "ACCEPT"],
+        ),
+        (
+            "filter",
+            "OUTPUT",
+            ["-s", source_ip, "-p", "udp", "--dport", port, *comment, "-j", "ACCEPT"],
+        ),
+    ]
+
+
+def _drop_stale_vxlan_fastpath(keep_ip: str | None) -> None:
+    """Remove tagged VXLAN fast-path rules not matching ``keep_ip``/port."""
+    port = str(base.VXLAN_UDP_PORT)
+    for table in ("raw", "filter"):
+        saved = sh.try_run([base.IPTABLES_SAVE_BIN, "-t", table])
+        if not saved:
+            continue
+        for line in saved.splitlines():
+            if not line.startswith("-A ") or VXLAN_FASTPATH_TAG not in line:
+                continue
+            addr = _FASTPATH_ADDR_RE.search(line)
+            dport = _FASTPATH_DPORT_RE.search(line)
+            if (
+                keep_ip is not None
+                and addr
+                and dport
+                and addr.group(1) == keep_ip
+                and dport.group(1) == port
+            ):
+                continue
+            parts = line[len("-A ") :].split()
+            sh.try_run(iptables_cmd("-D", *parts, table=table))
+
+
+def ensure_vxlan_fastpath(source_ip: str) -> None:
+    """Keep VXLAN underlay UDP packets off root conntrack and INPUT/OUTPUT chains.
+
+    Scoped to the host's VTEP address and VXLAN UDP port. Installed at the
+    head of each chain (above libvirt/docker jumps), then stale rules from a
+    previous source IP are removed.
+    """
+    for table, chain, rule in _vxlan_fastpath_rules(source_ip):
+        ensure_rule(chain, *rule, table=table, head=True)
+    _drop_stale_vxlan_fastpath(keep_ip=source_ip)
+
+
+def delete_vxlan_fastpath() -> None:
+    """Remove all VXLAN fast-path rules on host teardown (best-effort)."""
+    _drop_stale_vxlan_fastpath(keep_ip=None)
+
+
+def vxlan_fastpath_ips() -> set[str] | None:
+    """VTEP IPs holding all four VXLAN fast-path rules, or None if unreadable."""
+    raw = sh.try_run([base.IPTABLES_SAVE_BIN, "-t", "raw"])
+    flt = sh.try_run([base.IPTABLES_SAVE_BIN, "-t", "filter"])
+    if raw is None or flt is None:
+        return None
+    port = str(base.VXLAN_UDP_PORT)
+    seen: dict[str, set[tuple[str, str]]] = {}
+    for table, saved in (("raw", raw), ("filter", flt)):
+        for line in saved.splitlines():
+            if not line.startswith("-A ") or VXLAN_FASTPATH_TAG not in line:
+                continue
+            dport = _FASTPATH_DPORT_RE.search(line)
+            if not dport or dport.group(1) != port:
+                continue
+            chain = line.split()[1]
+            if (
+                table == "raw"
+                and chain == "PREROUTING"
+                and ("-j NOTRACK" in line or "-j CT --notrack" in line)
+            ):
+                m = re.search(r"-d (\d+\.\d+\.\d+\.\d+)(?:/32)?\b", line)
+            elif (
+                table == "raw"
+                and chain == "OUTPUT"
+                and ("-j NOTRACK" in line or "-j CT --notrack" in line)
+            ):
+                m = re.search(r"-s (\d+\.\d+\.\d+\.\d+)(?:/32)?\b", line)
+            elif table == "filter" and chain == "INPUT" and "-j ACCEPT" in line:
+                m = re.search(r"-d (\d+\.\d+\.\d+\.\d+)(?:/32)?\b", line)
+            elif table == "filter" and chain == "OUTPUT" and "-j ACCEPT" in line:
+                m = re.search(r"-s (\d+\.\d+\.\d+\.\d+)(?:/32)?\b", line)
+            else:
+                continue
+            if m:
+                seen.setdefault(m.group(1), set()).add((table, chain))
+    required = {
+        ("raw", "PREROUTING"),
+        ("raw", "OUTPUT"),
+        ("filter", "INPUT"),
+        ("filter", "OUTPUT"),
+    }
+    return {ip for ip, rules in seen.items() if rules >= required}
 
 
 #: `-A PREROUTING -d <public>/32 ... -j DNAT --to-destination <private>`

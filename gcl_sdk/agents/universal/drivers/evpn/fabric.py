@@ -409,6 +409,7 @@ class EvpnHost(evpn_models.EvpnHost, _GobgpConfModel):
         # starts/stops it.
         try:
             self._ensure_connector(source_ip)
+            hostns.ensure_vxlan_fastpath(source_ip)
         except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
             LOG.error("evpn: failed to ensure the host fabric: %s", e)
             self.status = ic.InstanceStatus.ERROR.value
@@ -456,6 +457,10 @@ class EvpnHost(evpn_models.EvpnHost, _GobgpConfModel):
                 self.uuid,
             )
             raise driver_exc.InvalidDataPlaneObjectError(obj={"uuid": str(self.uuid)})
+        fastpath = state.dp()["vxlan_fastpath"]
+        if fastpath is not None and source_ip not in fastpath:
+            LOG.warning("evpn: host %s lost its VXLAN fast-path rules", self.uuid)
+            raise driver_exc.InvalidDataPlaneObjectError(obj={"uuid": str(self.uuid)})
         # Anything on the host may flush a chain; nothing else would notice.
         if hostns.published_addresses() != sorted(
             {str(a) for a in self.published_addresses or []}
@@ -471,6 +476,7 @@ class EvpnHost(evpn_models.EvpnHost, _GobgpConfModel):
 
     def delete_from_dp(self) -> None:
         super().delete_from_dp()
+        hostns.delete_vxlan_fastpath()
         sh.try_run([base.SYSTEMCTL_BIN, "disable", "--now", base.CONNECTOR_SERVICE])
         sh.remove(base.CONNECTOR_CONF_FILE)
         nf.teardown_nf_responder()

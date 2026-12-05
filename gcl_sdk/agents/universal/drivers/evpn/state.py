@@ -60,6 +60,7 @@ def dp_defaults() -> dict:
         "vlans": None,
         "fip_tags": {},
         "proxy_arp": None,
+        "vxlan_fastpath": None,
     }
 
 
@@ -91,6 +92,7 @@ def snapshot_dataplane() -> dict:
     snapshot["neigh"] = snapshot_neighbours(snapshot["netns"])
     snapshot["nf_guarded"] = snapshot_nf_guards(snapshot["netns"])
     snapshot["forwarded"] = hostns.forwarded_vnis()
+    snapshot["vxlan_fastpath"] = hostns.vxlan_fastpath_ips()
     snapshot["services"] = service_states(
         (base.NF_SERVICE, base.GOBGP_SERVICE, base.CONNECTOR_SERVICE)
     )
