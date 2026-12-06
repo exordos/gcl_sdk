@@ -4332,13 +4332,14 @@ def test_jumbo_mtu_sets_all_virtual_links_and_dynamic_mss_clamp(dirs):
     with mock.patch.object(sh, "run", side_effect=run):
         port.dump_to_dp()
 
-    # Guest TAP on br-int gets the jumbo transport ceiling (9000)
+    # Guest TAP on br-int matches the overlay network MTU (8950) so jumbo
+    # frames pass while guests without DHCP cannot overshoot VXLAN capacity.
     assert [
         base.OVSVSCTL_BIN,
         "set",
         "interface",
         "vethg",
-        "mtu_request=%d" % base.TRANSPORT_MTU,
+        "mtu_request=8950",
     ] in calls
     # Internal NF port on br-int gets mtu_request=9000 so other 1500-MTU
     # ports on br-int cannot drag it down.
@@ -4448,3 +4449,32 @@ def test_jumbo_mtu_sets_all_virtual_links_and_dynamic_mss_clamp(dirs):
     ]
     assert any("-i" in c and "upl10042" in c for c in mangle_dels)
     assert any("-o" in c and "upl10042" in c for c in mangle_dels)
+
+
+def test_evpn_host_reports_underlay_mtu_from_fabric_route_dev(dirs, tmp_path):
+    host = evpn.EvpnHost(
+        uuid=sys_uuid.uuid4(),
+        as_number=65001,
+        rr_addresses=["10.20.0.1"],
+        published_addresses=[],
+    )
+    mtu_file = tmp_path / "mtu"
+    mtu_file.write_text("9000\n")
+
+    def run(cmd):
+        if cmd[:4] == [base.IP_BIN, "-json", "route", "get"]:
+            return json.dumps([{"dev": "eth0", "prefsrc": "10.20.0.2"}])
+        return ""
+
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if path == "/sys/class/net/eth0/mtu":
+            return real_open(mtu_file, *args, **kwargs)
+        return real_open(path, *args, **kwargs)
+
+    with (
+        mock.patch.object(sh, "run", side_effect=run),
+        mock.patch("builtins.open", side_effect=fake_open),
+    ):
+        assert host._underlay_mtu() == 9000

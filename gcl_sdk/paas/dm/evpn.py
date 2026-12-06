@@ -74,6 +74,12 @@ class EvpnHost(models.ModelWithRequiredUUID):
     # drops non-globally-routable egress; these may be private yet are meant
     # to be reached, so they are let through.
     published_addresses = properties.property(ra_types.List(), default=list)
+    # Observed MTU of this host's underlay interface toward the EVPN fabric.
+    # Reported by the agent in actual state; excluded from target fields.
+    underlay_mtu = properties.property(
+        ra_types.AllowNone(ra_types.Integer(min_value=576, max_value=65535)),
+        default=None,
+    )
 
 
 class BgpRr(models.ModelWithRequiredUUID):

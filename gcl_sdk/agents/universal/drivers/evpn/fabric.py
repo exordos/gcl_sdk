@@ -153,7 +153,9 @@ class _GobgpConfModel(meta.MetaDataPlaneModel):
         if rr_addresses:
             target = str(rr_addresses[0])
         out = sh.ip("-json", "route", "get", target)
-        resolved = json.loads(out)[0]["prefsrc"]
+        route = json.loads(out)[0]
+        self._last_route_dev = route.get("dev")
+        resolved = route["prefsrc"]
         current = self._rendered_source_ip()
         if not current or current == resolved:
             return resolved
@@ -404,6 +406,32 @@ class EvpnHost(evpn_models.EvpnHost, _GobgpConfModel):
             enable=True,
         )
 
+    def _underlay_mtu(self, dev: str | None = None) -> int | None:
+        """Observed MTU of the underlay interface toward the EVPN fabric."""
+        try:
+            if not dev:
+                target = base.DEFAULT_ROUTE_PROBE_IP
+                rr_addresses = getattr(self, "rr_addresses", None)
+                if rr_addresses:
+                    target = str(rr_addresses[0])
+                route = json.loads(sh.ip("-json", "route", "get", target))[0]
+                dev = route.get("dev")
+            if not dev:
+                return None
+            with open("/sys/class/net/%s/mtu" % dev) as fl:
+                mtu = int(fl.read().strip())
+        except (
+            subprocess.CalledProcessError,
+            FileNotFoundError,
+            OSError,
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+        ):
+            return None
+        return mtu if 576 <= mtu <= 65535 else None
+
     def _apply_extra(self, source_ip: str) -> None:
         # The NF responder is not here: the first/last port using it
         # starts/stops it.
@@ -414,6 +442,8 @@ class EvpnHost(evpn_models.EvpnHost, _GobgpConfModel):
             LOG.error("evpn: failed to ensure the host fabric: %s", e)
             self.status = ic.InstanceStatus.ERROR.value
             raise driver_exc.InvalidDataPlaneObjectError(obj={"uuid": str(self.uuid)})
+        dev = getattr(self, "_last_route_dev", None)
+        self.underlay_mtu = self._underlay_mtu(dev) if dev else None
         self._ensure_published()
 
     def _ensure_published(self) -> None:
@@ -473,6 +503,7 @@ class EvpnHost(evpn_models.EvpnHost, _GobgpConfModel):
                 raise driver_exc.InvalidDataPlaneObjectError(
                     obj={"uuid": str(self.uuid)}
                 )
+        self.underlay_mtu = self._underlay_mtu()
 
     def delete_from_dp(self) -> None:
         super().delete_from_dp()
