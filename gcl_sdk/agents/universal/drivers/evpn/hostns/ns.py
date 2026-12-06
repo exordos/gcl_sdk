@@ -278,6 +278,7 @@ def ensure_vni_nf_port(vni: int) -> int:
         "interface",
         port,
         "type=internal",
+        "mtu_request=%d" % base.TRANSPORT_MTU,
     )
     link = sys.modules[__package__].link_in_ns(ns, port)
     if link is None:

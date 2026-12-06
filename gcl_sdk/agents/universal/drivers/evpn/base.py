@@ -114,6 +114,11 @@ EGRESS_OFPORT_BASE = 30000
 # First two octets of the per-VNI transfer /30 range; same on every host.
 EGRESS_TRANSFER_BASE = (10, 199)
 
+# Ceiling MTU for host-local virtual links (guest taps on br-int, internal NF
+# ports, and the vni<n><->root transfer veths) so they never clamp jumbo
+# overlay networks below their configured MTU.
+TRANSPORT_MTU = 9000
+
 OVSVSCTL_BIN = "ovs-vsctl"
 
 OVSOFCTL_BIN = "ovs-ofctl"

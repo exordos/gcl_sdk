@@ -120,6 +120,10 @@ class Border(border_models.Border, meta.MetaDataPlaneModel):
             "        type nat hook postrouting priority srcnat; policy accept;\n"
             "{snat}\n"
             "    }}\n"
+            "    chain forward {{\n"
+            "        type filter hook forward priority mangle; policy accept;\n"
+            "        tcp flags syn / syn,rst tcp option maxseg size set rt mtu\n"
+            "    }}\n"
             "}}\n"
         ).format(
             t=NFT_TABLE,

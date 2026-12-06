@@ -513,7 +513,7 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         iface_type: NetworkType = "network",
         source: tp.Optional[str] = None,
         model: str = "virtio",
-        mtu: int = 1450,
+        mtu: tp.Optional[int] = 1450,
         mac: tp.Optional[str] = None,
         rom: tp.Optional[str] = None,
         interface_id: tp.Optional[str] = None,
@@ -521,7 +521,8 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         interface = ET.Element("interface", type=iface_type)
 
         ET.SubElement(interface, "model", type=model)
-        ET.SubElement(interface, "mtu", size=str(mtu))
+        if mtu is not None:
+            ET.SubElement(interface, "mtu", size=str(mtu))
 
         if rom is not None:
             ET.SubElement(interface, "rom", bar="on", file=rom)
@@ -560,7 +561,7 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         iface_type: NetworkType = "network",
         source: tp.Optional[str] = None,
         model: str = "virtio",
-        mtu: int = 1450,
+        mtu: tp.Optional[int] = 1450,
         mac: tp.Optional[str] = None,
         rom: tp.Optional[str] = None,
         interface_id: tp.Optional[str] = None,
@@ -624,7 +625,7 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         iface_type: NetworkType = "network",
         source: tp.Optional[str] = None,
         model: str = "virtio",
-        mtu: int = 1450,
+        mtu: tp.Optional[int] = 1450,
         mac: tp.Optional[str] = None,
         rom: tp.Optional[str] = None,
         interface_id: tp.Optional[str] = None,
@@ -687,12 +688,17 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
                     if os.path.exists(OVERLAY_IPXE_ROM)
                     else self._spec.iface_rom_file
                 ),
+                # Omit <mtu> on overlay ports so QEMU does not advertise
+                # VIRTIO_NET_F_MTU=1500 (which caps guest max_mtu and blocks
+                # jumbo DHCP option 26); the EVPN agent raises the host tap.
+                "mtu": None,
                 "interface_id": str(port.uuid),
             }
         return {
             "iface_type": self._spec.network_type,
             "source": port.source or fallback_source,
             "rom": self._spec.iface_rom_file,
+            "mtu": self._spec.iface_mtu,
             "interface_id": None,
         }
 
@@ -1451,7 +1457,6 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         # Build interface XML
         interface_xml = XMLLibvirtInstance.interface_xml(
             mac=port.mac,
-            mtu=self._spec.iface_mtu,
             **self._iface_args(port, fallback_source=self._spec.iface_source),
         )
 
@@ -1586,7 +1591,6 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         for port in ports:
             domain.add_interface(
                 mac=port.mac,
-                mtu=self._spec.iface_mtu,
                 **self._iface_args(port),
             )
 

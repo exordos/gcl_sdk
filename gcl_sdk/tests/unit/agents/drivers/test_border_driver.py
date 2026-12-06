@@ -313,3 +313,9 @@ def test_the_border_still_knows_the_field_the_control_plane_may_send():
         "so the two sides never settle"
     )
     assert restored.dump_to_simple_view()["routes"] == sent["routes"]
+
+
+def test_border_clamps_tcp_mss_to_route_mtu():
+    nft = _border()._render_nft()
+    assert "type filter hook forward priority mangle; policy accept;" in nft
+    assert "tcp flags syn / syn,rst tcp option maxseg size set rt mtu" in nft
