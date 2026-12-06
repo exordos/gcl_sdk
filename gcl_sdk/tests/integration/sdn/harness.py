@@ -592,7 +592,7 @@ class SdnHarness:
                 return
             time.sleep(0.5)
 
-    def apply_egress(self, guest, vni, cidr, gw_ip, port_uuid=None):
+    def apply_egress(self, guest, vni, cidr, gw_ip, port_uuid=None, mtu=1450):
         """Wire the per-VNI DVR egress for a guest, driver-style.
 
         Runs the real ``_ensure_vni_egress`` (per-VNI namespace, gateway leg,
@@ -612,7 +612,7 @@ class SdnHarness:
             {
                 "cidr": cidr,
                 "routers": [{"to": "0.0.0.0/0", "via": gw_ip}],
-                "mtu": 1450,
+                "mtu": mtu,
             },
             ["65001:%d" % vni],
             port_uuid=port_uuid,
@@ -633,6 +633,11 @@ class SdnHarness:
                     "port",
                     gw_br,
                     "tag=%d" % guest.vlan,
+                    "--",
+                    "set",
+                    "interface",
+                    gw_br,
+                    "mtu_request=%d" % mtu,
                 ]
             )
         guest.exec("ip", "route", "replace", "default", "via", gw_ip)

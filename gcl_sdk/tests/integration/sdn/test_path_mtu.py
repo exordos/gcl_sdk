@@ -178,3 +178,143 @@ def test_a_packet_that_fits_is_forwarded_and_draws_no_complaint(narrowed):
         "a packet that fits the path was never forwarded, so the case above "
         "proves only that this path drops everything"
     )
+
+
+def _link_mtu(name, ns=None):
+    cmd = ["ip", "-o", "link", "show", "dev", name]
+    if ns:
+        cmd = ["ip", "netns", "exec", ns, *cmd]
+    out = _run(cmd)
+    parts = out.split()
+    return int(parts[parts.index("mtu") + 1])
+
+
+def test_jumbo_mtu_9000_passes_end_to_end_and_pmtud_works_to_1500_wan(fabric):
+    """A 9000-MTU overlay carries 9000-byte DF packets end-to-end through OVS,
+    gateway veths, double NAT and transfer veths, keeps nf<vni> at 9000 even
+    with a 1500-MTU neighbour on br-int, and still delivers ICMP Frag Needed
+    when the real WAN link beyond root ns is 1500."""
+    jumbo_vni = 16113
+    jumbo_cidr = "10.42.14.0/24"
+    jumbo_gw = "10.42.14.1"
+    jumbo_ip = "10.42.14.5"
+    jumbo_mtu = 9000
+    # 8972 payload + 8 ICMP + 20 IPv4 = 9000 bytes
+    jumbo_payload = jumbo_mtu - 28
+
+    # Bystander 1500-MTU port on br-int: must not pull nf<vni> down to 1500.
+    fabric.add_guest("std", vlan=42, ip="10.42.15.5/24")
+
+    guest = fabric.add_guest("jb", vlan=43, ip="%s/24" % jumbo_ip)
+    _run(
+        [
+            "ovs-vsctl",
+            "set",
+            "interface",
+            guest.host_veth,
+            "mtu_request=%d" % jumbo_mtu,
+        ]
+    )
+    guest.exec("ip", "link", "set", guest.dev, "mtu", str(jumbo_mtu))
+
+    fabric.ensure_vni(jumbo_vni)
+    fabric.apply_egress(guest, jumbo_vni, jumbo_cidr, jumbo_gw, mtu=jumbo_mtu)
+    fabric.apply_security_group(guest, [{"proto": "icmp"}])
+
+    ns = hostns.vni_ns(jumbo_vni)
+    assert _link_mtu(hostns.nf_port(jumbo_vni), ns=ns) == jumbo_mtu
+    assert _link_mtu("gw%d" % jumbo_vni, ns=ns) == jumbo_mtu
+    assert _link_mtu("gw%d-br" % jumbo_vni) == jumbo_mtu
+    assert _link_mtu("upl%d" % jumbo_vni) == jumbo_mtu
+    assert _link_mtu("upl%d-ns" % jumbo_vni, ns=ns) == jumbo_mtu
+
+    # Full 9000-byte DF packet reaches the gateway inside vni<n>.
+    gw_out = guest.exec(
+        "ping",
+        "-M",
+        "do",
+        "-s",
+        str(jumbo_payload),
+        "-c",
+        "2",
+        "-W",
+        "2",
+        jumbo_gw,
+        check=False,
+    )
+    assert "0% packet loss" in gw_out, (
+        "9000-byte DF ping to gateway failed: %s" % gw_out
+    )
+
+    # Attach an external WAN peer in its own netns off the root namespace.
+    wan_ns = "%s-wan" % fabric.br
+    wan_root = "%swr" % fabric.br[:8]
+    wan_peer = "%swp" % fabric.br[:8]
+    wan_root_ip = "198.51.100.1"
+    wan_peer_ip = "198.51.100.2"
+    _run(["ip", "netns", "add", wan_ns])
+    try:
+        _run(["ip", "link", "add", wan_root, "type", "veth", "peer", "name", wan_peer])
+        _run(["ip", "link", "set", wan_peer, "netns", wan_ns])
+        _run(["ip", "link", "set", wan_root, "mtu", str(jumbo_mtu), "up"])
+        _run(["ip", "addr", "add", "%s/24" % wan_root_ip, "dev", wan_root])
+        _run(["ip", "-n", wan_ns, "link", "set", "lo", "up"])
+        _run(["ip", "-n", wan_ns, "link", "set", wan_peer, "mtu", str(jumbo_mtu), "up"])
+        _run(
+            [
+                "ip",
+                "-n",
+                wan_ns,
+                "addr",
+                "add",
+                "%s/24" % wan_peer_ip,
+                "dev",
+                wan_peer,
+            ]
+        )
+        _run(["sysctl", "-qw", "net.ipv4.ip_forward=1"])
+
+        # With a 9000-MTU WAN, full 9000-byte DF packets traverse both NATs.
+        wan_out = guest.exec(
+            "ping",
+            "-M",
+            "do",
+            "-s",
+            str(jumbo_payload),
+            "-c",
+            "2",
+            "-W",
+            "2",
+            wan_peer_ip,
+            check=False,
+        )
+        assert "0% packet loss" in wan_out, (
+            "9000-byte DF ping through double NAT to 9000-MTU WAN failed: %s" % wan_out
+        )
+
+        # Narrow ONLY the real WAN link to 1500 (upl<vni> stays 9000): the
+        # guest must learn mtu=1500 via ICMP Fragmentation Needed.
+        _run(["ip", "link", "set", wan_root, "mtu", "1500"])
+        _run(["ip", "-n", wan_ns, "link", "set", wan_peer, "mtu", "1500"])
+        pmtu_out = guest.exec(
+            "ping",
+            "-M",
+            "do",
+            "-s",
+            str(jumbo_payload),
+            "-c",
+            "2",
+            "-W",
+            "2",
+            wan_peer_ip,
+            check=False,
+        )
+        assert "Frag needed" in pmtu_out or "message too long" in pmtu_out.lower(), (
+            "expected ICMP Frag Needed from 1500-MTU WAN, got: %s" % pmtu_out
+        )
+        assert "mtu=1500" in pmtu_out.replace(" ", ""), (
+            "expected mtu=1500 in PMTUD reply, got: %s" % pmtu_out
+        )
+    finally:
+        _run(["ip", "link", "del", wan_root], check=False)
+        _run(["ip", "netns", "del", wan_ns], check=False)

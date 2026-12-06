@@ -776,3 +776,23 @@ def test_a_port_without_the_overlay_answer_takes_the_classic_path():
         mac=pool_base.Port.generate_mac(),
     )
     assert drv._iface_args(bare)["interface_id"] is None
+
+
+def test_interface_xml_omits_mtu_when_none():
+    xml = libvirt_driver.XMLLibvirtInstance.interface_xml(
+        iface_type="bridge",
+        source="br-int",
+        mac="52:54:00:aa:bb:cc",
+        mtu=None,
+        interface_id="11111111-2222-3333-4444-555555555555",
+    )
+    assert ET.fromstring(xml).find("mtu") is None
+
+
+def test_overlay_port_omits_mtu_while_flat_keeps_pool_iface_mtu():
+    drv = _driver_with({"ovs": True, "iface_mtu": 1500})
+    overlay_iface = _rendered_iface(drv, _port("private", overlay=True), False)
+    flat_iface = _rendered_iface(drv, _port("exordos-core-net", overlay=False), False)
+
+    assert overlay_iface.find("mtu") is None
+    assert flat_iface.find("mtu").get("size") == "1500"

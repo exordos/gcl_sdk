@@ -208,6 +208,10 @@ class EvpnPort(evpn_models.EvpnPort, meta.MetaDataPlaneModel):
         )
         # Last: until its flows are in, the tap stays parked off every VLAN
         # (an apply that fails above leaves no unfiltered guest on one).
+        # Raise the host tap's OVS mtu_request to the transport ceiling so
+        # jumbo overlay frames are never clamped at the tap.
+        tap_mtu = max(base.TRANSPORT_MTU, int((self.dhcp or {}).get("mtu") or 0))
+        sh.ovs("set", "interface", guest_port, "mtu_request=%d" % tap_mtu)
         sh.ovs("set", "port", guest_port, "tag=%d" % vlan)
         hostns.ensure_fip_nat(
             self.ipv4, list(self.fips), hostns.fip_tag(self.uuid), self.vni

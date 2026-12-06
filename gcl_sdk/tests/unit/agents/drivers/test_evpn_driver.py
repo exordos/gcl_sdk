@@ -4309,3 +4309,142 @@ def test_egress_ofport_request_avoids_mod10000_collision():
         chosen = hostns.egress_ofport_request(20005)
     assert chosen != preferred
     assert chosen == preferred + 1
+
+
+def test_jumbo_mtu_sets_all_virtual_links_and_dynamic_mss_clamp(dirs):
+    """A jumbo overlay network raises guest tap, NF port, both ends of the
+    gateway veth, and the internal transfer veths, and installs dynamic
+    PMTU-based TCP MSS clamping without hardcoding 1500 anywhere."""
+    calls = []
+    dhcp = {
+        "cidr": "10.42.0.0/24",
+        "routers": [{"to": "0.0.0.0/0", "via": "10.42.0.1"}],
+        "mtu": 8950,
+    }
+    port = _port(vni=10042, dhcp=dhcp)
+
+    def run(cmd):
+        calls.append(cmd)
+        if base.IPTABLES_BIN in cmd and "-C" in cmd:
+            raise subprocess.CalledProcessError(1, cmd)
+        return _two_bridge_run()(cmd)
+
+    with mock.patch.object(sh, "run", side_effect=run):
+        port.dump_to_dp()
+
+    # Guest TAP on br-int gets the jumbo transport ceiling (9000)
+    assert [
+        base.OVSVSCTL_BIN,
+        "set",
+        "interface",
+        "vethg",
+        "mtu_request=%d" % base.TRANSPORT_MTU,
+    ] in calls
+    # Internal NF port on br-int gets mtu_request=9000 so other 1500-MTU
+    # ports on br-int cannot drag it down.
+    nf_add = [
+        c
+        for c in calls
+        if c[:4] == [base.OVSVSCTL_BIN, "--may-exist", "add-port", base.BR_INT]
+        and hostns.nf_port(10042) in c
+    ]
+    assert nf_add and ("mtu_request=%d" % base.TRANSPORT_MTU) in nf_add[0]
+
+    # Both ends of the gateway veth (gw10042 inside netns and gw10042-br on
+    # OVS) receive the overlay MTU (8950).
+    ns = hostns.vni_ns(10042)
+    assert [
+        base.IP_BIN,
+        "netns",
+        "exec",
+        ns,
+        base.IP_BIN,
+        "link",
+        "set",
+        "gw10042",
+        "mtu",
+        "8950",
+    ] in calls
+    assert [base.IP_BIN, "link", "set", "gw10042-br", "mtu", "8950"] in calls
+    gw_add = [
+        c
+        for c in calls
+        if c[:4] == [base.OVSVSCTL_BIN, "--may-exist", "add-port", base.EVPN_BRIDGE]
+        and "gw10042-br" in c
+    ]
+    assert gw_add and "mtu_request=8950" in gw_add[0]
+
+    # Internal /30 transfer veth pair gets >= 9000 so it never clamps egress.
+    assert [
+        base.IP_BIN,
+        "link",
+        "set",
+        "upl10042",
+        "mtu",
+        str(base.TRANSPORT_MTU),
+    ] in calls
+    assert [
+        base.IP_BIN,
+        "netns",
+        "exec",
+        ns,
+        base.IP_BIN,
+        "link",
+        "set",
+        "upl10042-ns",
+        "mtu",
+        str(base.TRANSPORT_MTU),
+    ] in calls
+
+    # Dynamic TCP MSS clamping to PMTU in both vni<n> and root mangle FORWARD.
+    mangle_adds = [
+        c for c in calls if base.IPTABLES_BIN in c and "mangle" in c and "-A" in c
+    ]
+    assert any(ns in c and "--clamp-mss-to-pmtu" in c for c in mangle_adds), (
+        "netns mangle TCPMSS"
+    )
+    assert any(
+        ns not in c and "-i" in c and "upl10042" in c and "--clamp-mss-to-pmtu" in c
+        for c in mangle_adds
+    ), "root ingress mangle TCPMSS"
+    assert any(
+        ns not in c and "-o" in c and "upl10042" in c and "--clamp-mss-to-pmtu" in c
+        for c in mangle_adds
+    ), "root egress mangle TCPMSS"
+
+    # Updating the network MTU updates both gw<vni> and gw<vni>-br.
+    calls.clear()
+    with mock.patch.object(sh, "run", side_effect=run):
+        hostns._sync_egress_gateways(
+            10042, {"10.42.0.1": "10.42.0.1/24"}, "9000", ["65001:10042"]
+        )
+    assert [
+        base.IP_BIN,
+        "netns",
+        "exec",
+        ns,
+        base.IP_BIN,
+        "link",
+        "set",
+        "gw10042",
+        "mtu",
+        "9000",
+    ] in calls
+    assert [base.IP_BIN, "link", "set", "gw10042-br", "mtu", "9000"] in calls
+    assert [
+        base.OVSVSCTL_BIN,
+        "set",
+        "interface",
+        "gw10042-br",
+        "mtu_request=9000",
+    ] in calls
+
+    # GC removes root mangle TCPMSS rules for upl10042.
+    calls.clear()
+    with mock.patch.object(sh, "run", side_effect=run):
+        hostns.gc_vni_egress(10042)
+    mangle_dels = [
+        c for c in calls if base.IPTABLES_BIN in c and "mangle" in c and "-D" in c
+    ]
+    assert any("-i" in c and "upl10042" in c for c in mangle_dels)
+    assert any("-o" in c and "upl10042" in c for c in mangle_dels)

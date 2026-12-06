@@ -321,6 +321,9 @@ def _sync_egress_gateways(vni: int, gateways: dict, mtu: str, imp_rt: list) -> N
                         gateway_link,
                     )
     sh.ns_ip(ns, "link", "set", gateway_link, "mtu", mtu)
+    gw_br = egress_leg(vni)
+    sh.ip("link", "set", gw_br, "mtu", mtu)
+    sh.ovs("set", "interface", gw_br, "mtu_request=%s" % mtu)
     conf["routes"] = desired
     conf["imp_rt"] = list(imp_rt)
     sh.write_if_changed(path, json.dumps(conf, indent=1, sort_keys=True))
@@ -387,6 +390,7 @@ def ensure_vni_egress(
     upl = "upl%d" % vni
     upl_ns = "%s-ns" % upl
     tr_cidr, tr_root, tr_ns = egress_transfer(vni)
+    transfer_mtu = str(max(base.TRANSPORT_MTU, int(mtu)))
 
     sh.ip("link", "add", gw, "type", "veth", "peer", "name", gw_br)
     sh.ip("link", "set", gw, "netns", ns)
@@ -394,6 +398,7 @@ def ensure_vni_egress(
     sh.ns_ip(ns, "link", "set", gw, "up")
     for address in gateways.values():
         sh.ns_ip(ns, "addr", "replace", address, "dev", gw)
+    sh.ip("link", "set", gw_br, "mtu", mtu)
     sh.ip("link", "set", gw_br, "up")
     # High per-VNI ofport: evpn_connector silently drops a client whose
     # ofport collides with a guest patch's.
@@ -407,12 +412,15 @@ def ensure_vni_egress(
         "interface",
         gw_br,
         "ofport_request=%d" % egress_ofport_request(vni),
+        "mtu_request=%s" % mtu,
     )
     # Transfer leg to the root namespace + double NAT
     sh.ip("link", "add", upl, "type", "veth", "peer", "name", upl_ns)
     sh.ip("link", "set", upl_ns, "netns", ns)
+    sh.ip("link", "set", upl, "mtu", transfer_mtu)
     sh.ip("addr", "replace", "%s/30" % tr_root, "dev", upl)
     sh.ip("link", "set", upl, "up")
+    sh.ns_ip(ns, "link", "set", upl_ns, "mtu", transfer_mtu)
     sh.ns_ip(ns, "addr", "replace", "%s/30" % tr_ns, "dev", upl_ns)
     sh.ns_ip(ns, "link", "set", upl_ns, "up")
     sh.ns_ip(ns, "link", "set", "lo", "up")
@@ -420,6 +428,21 @@ def ensure_vni_egress(
     sh.ns_run(ns, "sysctl", "-qw", "net.ipv4.ip_forward=1")
     ensure_rule("POSTROUTING", "-o", upl_ns, "-j", "MASQUERADE", ns=ns)
     ensure_rule("POSTROUTING", "-s", tr_cidr, "-j", "MASQUERADE")
+    # Clamp TCP MSS dynamically to the egress route MTU: leaves jumbo paths
+    # untouched while preventing PMTUD blackholes toward 1500-MTU uplinks.
+    mss_clamp = (
+        "-p",
+        "tcp",
+        "--tcp-flags",
+        "SYN,RST",
+        "SYN",
+        "-j",
+        "TCPMSS",
+        "--clamp-mss-to-pmtu",
+    )
+    ensure_rule("FORWARD", *mss_clamp, ns=ns, table="mangle")
+    ensure_rule("FORWARD", "-i", upl, *mss_clamp, table="mangle")
+    ensure_rule("FORWARD", "-o", upl, *mss_clamp, table="mangle")
 
     ofport = sh.ofport(gw_br)
     if ofport is None:
@@ -516,6 +539,25 @@ def gc_vni_egress(vni: int) -> None:
     release_fips(vni, keep=set())
     remove_egress_links(vni)
     sh.try_run(iptables_cmd("-D", "POSTROUTING", "-s", tr_cidr, "-j", "MASQUERADE"))
+    upl = "upl%d" % vni
+    for flag in ("-i", "-o"):
+        sh.try_run(
+            iptables_cmd(
+                "-D",
+                "FORWARD",
+                flag,
+                upl,
+                "-p",
+                "tcp",
+                "--tcp-flags",
+                "SYN,RST",
+                "SYN",
+                "-j",
+                "TCPMSS",
+                "--clamp-mss-to-pmtu",
+                table="mangle",
+            )
+        )
 
 
 def remove_egress_links(vni: int) -> None:

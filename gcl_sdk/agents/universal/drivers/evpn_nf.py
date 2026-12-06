@@ -711,7 +711,7 @@ def serve_vni(vni, records_dir, interface, stop):
                         "evpn-nf: vni %s could not sweep its listeners: %r\n" % (vni, e)
                     )
             try:
-                frame = sock.recv(4096)
+                frame = sock.recv(65535)
             except socket.timeout:
                 continue
             parsed = parse_eth(frame)
