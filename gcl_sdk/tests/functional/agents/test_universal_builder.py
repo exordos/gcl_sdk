@@ -19,6 +19,7 @@ from unittest import mock
 import uuid as sys_uuid
 
 import pytest
+from restalchemy.dm import filters as dm_filters
 
 from gcl_sdk.agents.universal import constants as ua_c
 from gcl_sdk.agents.universal.dm import models as ua_models
@@ -98,6 +99,44 @@ class DummyBuilderWithMasterTracking(DummyBuilderWithDerivatives):
         ],
     ) -> tp.Collection[ua_models.TargetResourceKindAwareMixin]:
         return tuple(p[0] for p in derivatives)
+
+
+class TrackedDummyInstance(conftest.DummyInstance):
+    @classmethod
+    def get_resource_kind(cls):
+        return "tracked-foo"
+
+
+class WatcherDummyInstance(conftest.DummyInstanceWithDerivatives):
+    __tracked_instances_model_map__ = {"tracked-foo": TrackedDummyInstance}
+    tracked_uuid: sys_uuid.UUID | None = None
+
+    def get_tracked_resources(self):
+        return [ua_models.RI("tracked-foo", self.tracked_uuid)]
+
+
+class DummyBuilderWithTrackedDerivatives(DummyBuilderWithDerivatives):
+    def __init__(self, instance_model):
+        super().__init__(instance_model)
+        self.gate = True
+        self.seen_pairs = None
+        self.seen_tracked = None
+
+    def can_actualize_instance_with_outdated_tracked(self, instance, tracked_instances):
+        return self.gate
+
+    def actualize_instance_derivatives_with_outdated_tracked(
+        self, instance, tracked_instances, derivative_pairs
+    ):
+        self.seen_pairs = derivative_pairs
+        self.seen_tracked = tracked_instances
+        return [
+            conftest.DummyDerivative(
+                uuid=sys_uuid.uuid5(instance.uuid, "tracked-new"),
+                name="tracked-new",
+                project_id=instance.project_id,
+            )
+        ]
 
 
 class TestUniversalBuilderService:
@@ -1008,3 +1047,119 @@ class TestUniversalBuilderService:
             r for r in resources if r.master == inst_res.uuid and r.uuid == new_der_uuid
         )
         assert der_res.agent == new_der_uuid
+
+    @pytest.fixture
+    def tracked_watcher(self):
+        watcher_uuid = sys_uuid.uuid5(WatcherDummyInstance.NAMESPACE, "watcher")
+        tracked_uuid = sys_uuid.uuid5(WatcherDummyInstance.NAMESPACE, "tracked")
+        watcher = WatcherDummyInstance(uuid=watcher_uuid, name="watcher")
+        watcher.tracked_uuid = tracked_uuid
+        tracked = TrackedDummyInstance(uuid=tracked_uuid, name="tracked")
+
+        watcher_res = watcher.to_ua_resource()
+        watcher_res.save()
+        tracked_res = tracked.to_ua_resource()
+        tracked_res.save()
+        old_derivative = conftest.DummyDerivative(
+            uuid=sys_uuid.uuid5(watcher_uuid, "tracked-old"),
+            name="tracked-old",
+            project_id=watcher.project_id,
+        )
+        old_derivative.to_ua_resource(master=watcher_res.uuid).save()
+
+        # The tracked resource was actualized at some moment in the past, so
+        # it differs from the target `updated_at` and is outdated
+        ua_models.PlainTrackedResource(
+            watcher=ua_models.RI("foo", watcher_uuid).res_internal_uuid,
+            watcher_kind="foo",
+            target=ua_models.RI("tracked-foo", tracked_uuid).res_internal_uuid,
+            target_kind="tracked-foo",
+        ).save()
+
+        with (
+            mock.patch.object(
+                WatcherDummyInstance,
+                "objects",
+                mock.MagicMock(get_all=mock.MagicMock(return_value=[watcher])),
+                create=True,
+            ),
+            mock.patch.object(
+                TrackedDummyInstance,
+                "objects",
+                mock.MagicMock(get_all=mock.MagicMock(return_value=[tracked])),
+                create=True,
+            ),
+        ):
+            yield watcher
+
+    @staticmethod
+    def _derivative_names() -> set[str]:
+        return {
+            r.value["name"]
+            for r in ua_models.TargetResource.objects.get_all()
+            if r.kind == "foo-derivative"
+        }
+
+    @staticmethod
+    def _outdated_tracked_count() -> int:
+        return len(
+            ua_models.OutdatedTrackedResource.objects.get_all(
+                filters={"watcher_kind": dm_filters.EQ("foo")}
+            )
+        )
+
+    def test_tracked_change_actualizes_derivatives(self, tracked_watcher):
+        svc = DummyBuilderWithTrackedDerivatives(instance_model=WatcherDummyInstance)
+        assert self._derivative_names() == {"tracked-old"}
+        assert self._outdated_tracked_count() == 1
+
+        svc._iteration()
+
+        assert self._derivative_names() == {"tracked-new"}
+        assert self._outdated_tracked_count() == 0
+        assert [p[0].name for p in svc.seen_pairs] == ["tracked-old"]
+        assert [i.uuid for i in svc.seen_tracked] == [
+            sys_uuid.uuid5(WatcherDummyInstance.NAMESPACE, "tracked")
+        ]
+
+    def test_tracked_change_skipped_until_gate_is_open(self, tracked_watcher):
+        svc = DummyBuilderWithTrackedDerivatives(instance_model=WatcherDummyInstance)
+        svc.gate = False
+
+        svc._iteration()
+        svc._iteration()
+
+        assert svc.seen_pairs is None
+        assert self._derivative_names() == {"tracked-old"}
+        assert self._outdated_tracked_count() == 1
+
+        svc.gate = True
+        svc._iteration()
+
+        assert self._derivative_names() == {"tracked-new"}
+        assert self._outdated_tracked_count() == 0
+
+    def test_tracked_change_keeps_derivatives_by_default(self, tracked_watcher):
+        svc = DummyBuilderWithDerivatives(instance_model=WatcherDummyInstance)
+
+        svc._iteration()
+
+        assert self._derivative_names() == {"tracked-old"}
+        assert self._outdated_tracked_count() == 0
+
+    def test_tracked_change_rolls_back_on_failure(self, tracked_watcher):
+        svc = DummyBuilderWithTrackedDerivatives(instance_model=WatcherDummyInstance)
+
+        # Fail after the derivatives have been already actualized
+        with mock.patch.object(
+            WatcherDummyInstance, "save", side_effect=RuntimeError("save failed")
+        ):
+            svc._iteration()
+
+        assert self._derivative_names() == {"tracked-old"}
+        assert self._outdated_tracked_count() == 1
+
+        svc._iteration()
+
+        assert self._derivative_names() == {"tracked-new"}
+        assert self._outdated_tracked_count() == 0

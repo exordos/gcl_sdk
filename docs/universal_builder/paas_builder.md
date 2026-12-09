@@ -16,6 +16,12 @@ Actualize the PaaS objects. Changes from the data plane. The method is called wh
 
 This method replaces the `actualize_outdated_instance_derivatives` method of the `UniversalBuilder`.
 
+## actualize_instance_derivatives_with_outdated_tracked
+
+Actualize the PaaS objects. Changes from the tracked instances. The method is called when any tracked instance of the instance is changed. For example, the instance `Service` tracks the `NodeSet` instance. If the `NodeSet` is changed, this method is called to rebuild the PaaS objects.
+
+The `PaaSBuilder` implements the `actualize_instance_derivatives_with_outdated_tracked` method of the `UniversalBuilder` and uses the `actualize_paas_objects` method to rebuild derivatives. Use `can_actualize_instance_with_outdated_tracked` to postpone the rebuilding until the instance is ready for it.
+
 ## enable_schedule_paas_objects
 
 Enable schedule PaaS objects.
