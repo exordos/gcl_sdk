@@ -246,6 +246,24 @@ The hook to collect tracked instances on create. The hook is called only for new
 
 The hook to collect tracked instances on update. The hook is called only for updated instances.
 
+#### can_actualize_instance_with_outdated_tracked
+
+The hook to check if the instance can be actualized when its tracked instances are changed.
+
+If the hook returns `False`, the instance is skipped for the current iteration and the tracked instances stay outdated. So the hook will be called again on the next iteration until it returns `True`. For example, it allows to wait until all nodes of a node set have registered their agents before rebuilding derivatives of a config.
+
+#### actualize_instance_with_outdated_tracked
+
+Actualize the instance if any of its tracked instances are changed. The hook receives the instance and the list of the changed tracked instances. The instance is saved after the hook is called.
+
+#### actualize_instance_derivatives_with_outdated_tracked
+
+Actualize derivatives of the instance if any of its tracked instances are changed. It's the counterpart of `actualize_outdated_instance_derivatives` for the track vector. The hook is called for instances with derivatives right after `actualize_instance_with_outdated_tracked`. For example, the instance `Service` tracks the instance `NodeSet`. If the node set is changed, the service derivatives are rebuilt for the current nodes.
+
+The hook receives the list of all current derivatives of the instance and returns the list of the new derivatives. If nothing needs to be updated, the method returns the same list of target derivatives as it received (it's the default behavior). Otherwise, the method should return the list of updated derivatives. It also can add new or remove old derivatives.
+
+The new derivatives are actualized and the status of the instance is stored in the same transaction as the tracked instances are marked as actualized. If the hook fails, the changes are rolled back and the hook is called again on the next iteration.
+
 #### track_outdated_master_hash_instances
 
 Track outdated master instances. It's called if the hash of the master instance isn't equal to the saved master hash.

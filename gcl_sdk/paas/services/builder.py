@@ -201,6 +201,24 @@ class PaaSBuilder(builder.UniversalBuilderService):
 
         return self.actualize_paas_objects_source_data_plane(instance, paas_collection)
 
+    def actualize_instance_derivatives_with_outdated_tracked(
+        self,
+        instance: ua_models.InstanceWithDerivativesMixin,
+        tracked_instances: tp.Collection[ua_models.InstanceMixin],
+        derivative_pairs: tp.Collection[
+            tuple[
+                ua_models.TargetResourceKindAwareMixin,  # The target resource
+                ua_models.TargetResourceKindAwareMixin | None,  # The actual resource
+            ]
+        ],
+    ) -> tp.Collection[ua_models.TargetResourceKindAwareMixin]:
+        """Rebuild PaaS objects when the tracked instances are changed."""
+        paas_collection = PaaSCollection(
+            paas_objects=tuple(PaaSResourcePair(*p) for p in derivative_pairs),
+        )
+
+        return self.actualize_paas_objects(instance, paas_collection)
+
     def track_outdated_master_full_hash_instances(self) -> bool:
         """Track outdated master full hash instances."""
         return True
