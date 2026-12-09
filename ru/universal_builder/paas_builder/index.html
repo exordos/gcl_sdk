@@ -817,6 +817,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#actualize_instance_derivatives_with_outdated_tracked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        actualize_instance_derivatives_with_outdated_tracked
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#enable_schedule_paas_objects" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -921,6 +932,9 @@
 <h2 id="actualize_paas_objects_source_data_plane">actualize_paas_objects_source_data_plane<a class="headerlink" href="#actualize_paas_objects_source_data_plane" title="Permanent link">#</a></h2>
 <p>Actualize the PaaS objects. Changes from the data plane. The method is called when the instance is outdated. For example, the instance <code>Database</code> has derivative <code>PGDatabase</code>. Single <code>Database</code> may have multiple <code>PGDatabase</code> derivatives. If any of the derivatives is outdated, this method is called to reactualize these PaaS objects.</p>
 <p>This method replaces the <code>actualize_outdated_instance_derivatives</code> method of the <code>UniversalBuilder</code>.</p>
+<h2 id="actualize_instance_derivatives_with_outdated_tracked">actualize_instance_derivatives_with_outdated_tracked<a class="headerlink" href="#actualize_instance_derivatives_with_outdated_tracked" title="Permanent link">#</a></h2>
+<p>Actualize the PaaS objects. Changes from the tracked instances. The method is called when any tracked instance of the instance is changed. For example, the instance <code>Service</code> tracks the <code>NodeSet</code> instance. If the <code>NodeSet</code> is changed, this method is called to rebuild the PaaS objects.</p>
+<p>The <code>PaaSBuilder</code> implements the <code>actualize_instance_derivatives_with_outdated_tracked</code> method of the <code>UniversalBuilder</code> and uses the <code>actualize_paas_objects</code> method to rebuild derivatives. Use <code>can_actualize_instance_with_outdated_tracked</code> to postpone the rebuilding until the instance is ready for it.</p>
 <h2 id="enable_schedule_paas_objects">enable_schedule_paas_objects<a class="headerlink" href="#enable_schedule_paas_objects" title="Permanent link">#</a></h2>
 <p>Enable schedule PaaS objects.</p>
 <h2 id="actualize_paas_objects_source_master">actualize_paas_objects_source_master<a class="headerlink" href="#actualize_paas_objects_source_master" title="Permanent link">#</a></h2>

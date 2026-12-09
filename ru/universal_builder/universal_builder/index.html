@@ -1090,6 +1090,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#can_actualize_instance_with_outdated_tracked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        can_actualize_instance_with_outdated_tracked
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#actualize_instance_with_outdated_tracked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        actualize_instance_with_outdated_tracked
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#actualize_instance_derivatives_with_outdated_tracked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        actualize_instance_derivatives_with_outdated_tracked
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#track_outdated_master_hash_instances" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1539,6 +1572,15 @@ iteration until it returns <code>True</code>.</li>
 <p>The hook to collect tracked instances on create. The hook is called only for new instances.</p>
 <h4 id="get_tracked_instances_on_update">get_tracked_instances_on_update<a class="headerlink" href="#get_tracked_instances_on_update" title="Permanent link">#</a></h4>
 <p>The hook to collect tracked instances on update. The hook is called only for updated instances.</p>
+<h4 id="can_actualize_instance_with_outdated_tracked">can_actualize_instance_with_outdated_tracked<a class="headerlink" href="#can_actualize_instance_with_outdated_tracked" title="Permanent link">#</a></h4>
+<p>The hook to check if the instance can be actualized when its tracked instances are changed.</p>
+<p>If the hook returns <code>False</code>, the instance is skipped for the current iteration and the tracked instances stay outdated. So the hook will be called again on the next iteration until it returns <code>True</code>. For example, it allows to wait until all nodes of a node set have registered their agents before rebuilding derivatives of a config.</p>
+<h4 id="actualize_instance_with_outdated_tracked">actualize_instance_with_outdated_tracked<a class="headerlink" href="#actualize_instance_with_outdated_tracked" title="Permanent link">#</a></h4>
+<p>Actualize the instance if any of its tracked instances are changed. The hook receives the instance and the list of the changed tracked instances. The instance is saved after the hook is called.</p>
+<h4 id="actualize_instance_derivatives_with_outdated_tracked">actualize_instance_derivatives_with_outdated_tracked<a class="headerlink" href="#actualize_instance_derivatives_with_outdated_tracked" title="Permanent link">#</a></h4>
+<p>Actualize derivatives of the instance if any of its tracked instances are changed. It's the counterpart of <code>actualize_outdated_instance_derivatives</code> for the track vector. The hook is called for instances with derivatives right after <code>actualize_instance_with_outdated_tracked</code>. For example, the instance <code>Service</code> tracks the instance <code>NodeSet</code>. If the node set is changed, the service derivatives are rebuilt for the current nodes.</p>
+<p>The hook receives the list of all current derivatives of the instance and returns the list of the new derivatives. If nothing needs to be updated, the method returns the same list of target derivatives as it received (it's the default behavior). Otherwise, the method should return the list of updated derivatives. It also can add new or remove old derivatives.</p>
+<p>The new derivatives are actualized and the status of the instance is stored in the same transaction as the tracked instances are marked as actualized. If the hook fails, the changes are rolled back and the hook is called again on the next iteration.</p>
 <h4 id="track_outdated_master_hash_instances">track_outdated_master_hash_instances<a class="headerlink" href="#track_outdated_master_hash_instances" title="Permanent link">#</a></h4>
 <p>Track outdated master instances. It's called if the hash of the master instance isn't equal to the saved master hash.</p>
 <h4 id="track_outdated_master_full_hash_instances">track_outdated_master_full_hash_instances<a class="headerlink" href="#track_outdated_master_full_hash_instances" title="Permanent link">#</a></h4>
