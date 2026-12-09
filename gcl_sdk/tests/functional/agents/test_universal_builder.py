@@ -1163,3 +1163,22 @@ class TestUniversalBuilderService:
 
         assert self._derivative_names() == {"tracked-new"}
         assert self._outdated_tracked_count() == 0
+
+    def test_tracked_change_rolls_back_when_marking_fails(self, tracked_watcher):
+        svc = DummyBuilderWithTrackedDerivatives(instance_model=WatcherDummyInstance)
+
+        # Fail after the derivatives have been already actualized
+        with mock.patch.object(
+            ua_models.OutdatedTrackedResource,
+            "mark_as_actualized",
+            side_effect=RuntimeError("marking failed"),
+        ):
+            svc._iteration()
+
+        assert self._derivative_names() == {"tracked-old"}
+        assert self._outdated_tracked_count() == 1
+
+        svc._iteration()
+
+        assert self._derivative_names() == {"tracked-new"}
+        assert self._outdated_tracked_count() == 0
