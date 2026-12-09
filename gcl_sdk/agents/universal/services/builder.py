@@ -1487,7 +1487,6 @@ class UniversalBuilderService(
         resources = self._get_outdated_master_full_hash_resources()
         self._actualize_outdated_master_instances(resources, tracked_field="full_hash")
 
-    @sql_utils.savepoint()
     def _actualize_instance_with_outdated_tracked(
         self,
         instance: models.InstanceMixin,
@@ -1688,23 +1687,29 @@ class UniversalBuilderService(
                 ):
                     continue
 
-                new_tracked_ris = self._actualize_instance_with_outdated_tracked(
-                    instance,
-                    tgt_resource,
-                    tracked_instances,
-                    derivatives_map.get(tgt_resource.uuid, ()),
-                )
+                # Actualize the instance, its derivatives, the tracked
+                # resources and acknowledge the changes in the same
+                # transaction. If anything fails, everything is rolled
+                # back and the tracked instances stay outdated, so the
+                # actualization is repeated on the next iteration.
+                with sql_utils.savepoint("tracked_actualization"):
+                    new_tracked_ris = self._actualize_instance_with_outdated_tracked(
+                        instance,
+                        tgt_resource,
+                        tracked_instances,
+                        derivatives_map.get(tgt_resource.uuid, ()),
+                    )
 
-                # Actualize tracked resources
-                self._actualize_tracked_resources(
-                    instance,
-                    tracked_resource_map.get(tgt_resource.ri, []),
-                    new_tracked_ris,
-                )
+                    # Actualize tracked resources
+                    self._actualize_tracked_resources(
+                        instance,
+                        tracked_resource_map.get(tgt_resource.ri, []),
+                        new_tracked_ris,
+                    )
 
-                # Mark outdated resources as actualized
-                for t in tracked_outdated:
-                    t.mark_as_actualized()
+                    # Mark outdated resources as actualized
+                    for t in tracked_outdated:
+                        t.mark_as_actualized()
             except Exception:
                 LOG.exception(
                     "Error actualizing outdated tracked instance(%s) %s",
