@@ -19,7 +19,7 @@ import uuid as sys_uuid
 
 from restalchemy.api import constants as ra_c
 from restalchemy.api import contexts
-from webob.request import Request
+from webob import request
 
 from gcl_sdk.agents.universal import constants as c
 from gcl_sdk.agents.universal.status_api import controllers
@@ -27,7 +27,7 @@ from gcl_sdk.agents.universal.status_api.dm import models as status_models
 
 
 def _req_for_method(method):
-    req = Request(environ={})
+    req = request.Request(environ={})
     req.api_context = contexts.RequestContext(req)
     req.api_context.set_active_method(method)
     return req

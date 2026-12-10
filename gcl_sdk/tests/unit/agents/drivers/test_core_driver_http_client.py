@@ -15,8 +15,7 @@
 #    under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-from unittest.mock import patch
+from unittest import mock
 import uuid as sys_uuid
 
 import pytest
@@ -32,11 +31,11 @@ from gcl_sdk.agents.universal.drivers import core
     ],
 )
 def test_driver_uses_given_http_client(tmp_path, driver_cls, spec):
-    http = MagicMock()
+    http = mock.MagicMock()
 
     with (
-        patch.object(core.base, "CoreIamAuthenticator") as auth,
-        patch.object(core.base, "CollectionBaseClient") as client,
+        mock.patch.object(core.base, "CoreIamAuthenticator") as auth,
+        mock.patch.object(core.base, "CollectionBaseClient") as client,
     ):
         driver_cls(
             username="admin",

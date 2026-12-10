@@ -14,16 +14,15 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from unittest.mock import MagicMock
+from unittest import mock
 import uuid as sys_uuid
 
 import pytest
 from restalchemy.dm import filters as dm_filters
 from restalchemy.storage import exceptions as ra_exc
 
+from gcl_sdk.agents.universal.clients.backend import db
 from gcl_sdk.agents.universal.clients.backend import exceptions as client_exc
-from gcl_sdk.agents.universal.clients.backend.db import DatabaseBackendClient
-from gcl_sdk.agents.universal.clients.backend.db import ModelSpec
 from gcl_sdk.agents.universal.dm import models
 
 
@@ -42,18 +41,20 @@ class TestDatabaseBackendClient:
         resource = _make_resource(kind)
 
         # Model and manager mocks
-        obj = MagicMock(name="ModelInstance")
-        manager = MagicMock()
+        obj = mock.MagicMock(name="ModelInstance")
+        manager = mock.MagicMock()
         manager.get_one.return_value = obj
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
 
         # ModelSpec with extra filter
-        ms = ModelSpec(model=model, kind=kind, filters={"project": dm_filters.EQ("p1")})
+        ms = db.ModelSpec(
+            model=model, kind=kind, filters={"project": dm_filters.EQ("p1")}
+        )
 
-        storage = MagicMock()
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
+        storage = mock.MagicMock()
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
         client.set_session(object())
 
         # Act
@@ -75,16 +76,16 @@ class TestDatabaseBackendClient:
         kind = "config"
         resource = _make_resource(kind)
 
-        manager = MagicMock()
+        manager = mock.MagicMock()
         manager.get_one.side_effect = ra_exc.RecordNotFound(
             model="Model", filters={"uuid": str(resource.uuid)}
         )
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
-        ms = ModelSpec(model=model, kind=kind, filters={})
+        ms = db.ModelSpec(model=model, kind=kind, filters={})
 
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=MagicMock())
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=mock.MagicMock())
         client.set_session(object())
 
         with pytest.raises(client_exc.ResourceNotFound):
@@ -93,12 +94,12 @@ class TestDatabaseBackendClient:
     def test_list_returns_empty_if_no_filters_and_no_target_fields(self):
         kind = "config"
         # ModelSpec without predefined filters -> uses storage
-        ms = ModelSpec(model=MagicMock(), kind=kind, filters=None)
+        ms = db.ModelSpec(model=mock.MagicMock(), kind=kind, filters=None)
 
-        storage = MagicMock()
+        storage = mock.MagicMock()
         storage.storage.return_value = {kind: {}}  # empty for this kind
 
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
         client.set_session(object())
 
         res = client.list(kind)
@@ -110,16 +111,16 @@ class TestDatabaseBackendClient:
     def test_list_uses_storage_target_fields_to_build_in_filter(self):
         kind = "config"
 
-        manager = MagicMock()
-        expected_list = [MagicMock(name="Model1"), MagicMock(name="Model2")]
+        manager = mock.MagicMock()
+        expected_list = [mock.MagicMock(name="Model1"), mock.MagicMock(name="Model2")]
         manager.get_all.return_value = expected_list
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
 
-        ms = ModelSpec(model=model, kind=kind, filters=None)
+        ms = db.ModelSpec(model=model, kind=kind, filters=None)
 
-        storage = MagicMock()
+        storage = mock.MagicMock()
         storage.storage.return_value = {
             kind: {
                 "uuid1": ["a", "b"],
@@ -127,7 +128,7 @@ class TestDatabaseBackendClient:
             }
         }
 
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
         client.set_session(object())
 
         res = client.list(kind)
@@ -145,24 +146,24 @@ class TestDatabaseBackendClient:
         uid = str(sys_uuid.uuid4())
         resource = _make_resource(kind, value={"uuid": uid, "a": 10})
 
-        manager = MagicMock()
+        manager = mock.MagicMock()
         manager.get_one_or_none.return_value = None  # not exists
 
-        model_instance = MagicMock()
-        model = MagicMock()
+        model_instance = mock.MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
         model.restore_from_simple_view.return_value = model_instance
 
         # Filters should be injected into value if missing
-        ms = ModelSpec(
+        ms = db.ModelSpec(
             model=model,
             kind=kind,
             filters={"project": dm_filters.EQ("p1")},
             inject_filter_fields=True,
         )
 
-        storage = MagicMock()
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
+        storage = mock.MagicMock()
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=storage)
         client.set_session(object())
 
         actual = client.create(resource)
@@ -181,15 +182,15 @@ class TestDatabaseBackendClient:
         kind = "config"
         resource = _make_resource(kind)
 
-        manager = MagicMock()
-        manager.get_one_or_none.return_value = MagicMock()
+        manager = mock.MagicMock()
+        manager.get_one_or_none.return_value = mock.MagicMock()
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
 
-        ms = ModelSpec(model=model, kind=kind, filters={})
+        ms = db.ModelSpec(model=model, kind=kind, filters={})
 
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=MagicMock())
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=mock.MagicMock())
         client.set_session(object())
 
         with pytest.raises(client_exc.ResourceAlreadyExists):
@@ -199,14 +200,14 @@ class TestDatabaseBackendClient:
         kind = "config"
         resource = _make_resource(kind)
 
-        manager = MagicMock()
+        manager = mock.MagicMock()
         manager.get_one_or_none.return_value = None
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
 
-        ms = ModelSpec(model=model, kind=kind, filters={})
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=MagicMock())
+        ms = db.ModelSpec(model=model, kind=kind, filters={})
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=mock.MagicMock())
         client.set_session(object())
 
         with pytest.raises(client_exc.ResourceNotFound):
@@ -219,31 +220,31 @@ class TestDatabaseBackendClient:
         resource = _make_resource(kind, value={"uuid": uid, "a": 10, "b": 20})
 
         # existing object with properties and current values
-        prop_a = MagicMock()
+        prop_a = mock.MagicMock()
         prop_a.is_read_only.return_value = True
-        prop_b = MagicMock()
+        prop_b = mock.MagicMock()
         prop_b.is_read_only.return_value = False
 
-        existing_obj = MagicMock()
+        existing_obj = mock.MagicMock()
         existing_obj.properties = {"a": prop_a, "b": prop_b}
         existing_obj.a = 1
         existing_obj.b = 2
         existing_obj.is_dirty.return_value = True
 
-        manager = MagicMock()
+        manager = mock.MagicMock()
         manager.get_one_or_none.return_value = existing_obj
 
         # model.from_ua_resource returns an object with desired values
-        updated_obj = MagicMock()
+        updated_obj = mock.MagicMock()
         updated_obj.a = 10
         updated_obj.b = 20
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
         model.from_ua_resource.return_value = updated_obj
 
-        ms = ModelSpec(model=model, kind=kind, filters={})
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=MagicMock())
+        ms = db.ModelSpec(model=model, kind=kind, filters={})
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=mock.MagicMock())
         client.set_session(object())
 
         actual = client.update(resource)
@@ -265,23 +266,23 @@ class TestDatabaseBackendClient:
         uid = str(sys_uuid.uuid4())
         resource = _make_resource(kind, value={"uuid": uid, "a": 10})
 
-        prop_a = MagicMock()
+        prop_a = mock.MagicMock()
         prop_a.is_read_only.return_value = True
 
-        existing_obj = MagicMock()
+        existing_obj = mock.MagicMock()
         existing_obj.properties = {"a": prop_a}
         existing_obj.a = 1
         existing_obj.is_dirty.return_value = False
 
-        manager = MagicMock()
+        manager = mock.MagicMock()
         manager.get_one_or_none.return_value = existing_obj
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
-        model.from_ua_resource.return_value = MagicMock(a=10)
+        model.from_ua_resource.return_value = mock.MagicMock(a=10)
 
-        ms = ModelSpec(model=model, kind=kind, filters={})
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=MagicMock())
+        ms = db.ModelSpec(model=model, kind=kind, filters={})
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=mock.MagicMock())
         client.set_session(object())
 
         actual = client.update(resource)
@@ -296,15 +297,15 @@ class TestDatabaseBackendClient:
         resource = _make_resource(kind)
 
         # Case 1: found and deleted
-        obj = MagicMock()
-        manager = MagicMock()
+        obj = mock.MagicMock()
+        manager = mock.MagicMock()
         manager.get_one.return_value = obj
 
-        model = MagicMock()
+        model = mock.MagicMock()
         model.objects = manager
-        ms = ModelSpec(model=model, kind=kind, filters={})
+        ms = db.ModelSpec(model=model, kind=kind, filters={})
 
-        client = DatabaseBackendClient(model_specs=[ms], tf_storage=MagicMock())
+        client = db.DatabaseBackendClient(model_specs=[ms], tf_storage=mock.MagicMock())
         client.set_session(object())
         client.delete(resource)
         obj.delete.assert_called_once()

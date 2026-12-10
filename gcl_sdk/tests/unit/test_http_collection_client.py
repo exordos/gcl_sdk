@@ -12,12 +12,10 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from http.server import BaseHTTPRequestHandler
-from http.server import ThreadingHTTPServer
+from http import server as http_server
 import json
 import threading
-from urllib.parse import parse_qs
-from urllib.parse import urlsplit
+from urllib import parse
 import uuid
 
 import bazooka
@@ -36,15 +34,15 @@ def http_collection():
     """Use the real collection adapter and transport, including on Python 3.10."""
     received = []
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(http_server.BaseHTTPRequestHandler):
         def handle_request(self):
-            url = urlsplit(self.path)
+            url = parse.urlsplit(self.path)
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             received.append(
                 {
                     "method": self.command,
                     "path": url.path,
-                    "query": parse_qs(url.query),
+                    "query": parse.parse_qs(url.query),
                     "body": json.loads(body) if body else None,
                     "authorization": self.headers.get("Authorization"),
                 }
@@ -71,7 +69,7 @@ def http_collection():
         def log_message(self, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with http_server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         endpoint = f"http://127.0.0.1:{server.server_port}"

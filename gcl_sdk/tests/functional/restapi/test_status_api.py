@@ -15,7 +15,7 @@
 #    under the License.
 from __future__ import annotations
 
-from urllib.parse import urljoin
+from urllib import parse
 import uuid as sys_uuid
 
 from oslo_config import cfg
@@ -55,7 +55,7 @@ class TestUAStatusApi:
         self,
         status_api: test_utils.RestServiceTestCase,
     ):
-        url = urljoin(status_api.base_url, "agents/")
+        url = parse.urljoin(status_api.base_url, "agents/")
 
         response = requests.get(url)
 
@@ -76,7 +76,7 @@ class TestUAStatusApi:
 
         view = agent.dump_to_simple_view()
 
-        url = urljoin(status_api.base_url, "agents/")
+        url = parse.urljoin(status_api.base_url, "agents/")
 
         response = requests.post(url, json=view)
         output = response.json()
@@ -88,7 +88,7 @@ class TestUAStatusApi:
         self,
         status_api: test_utils.RestServiceTestCase,
     ):
-        url = urljoin(status_api.base_url, "kind/")
+        url = parse.urljoin(status_api.base_url, "kind/")
 
         response = requests.get(url)
         output = response.json()
@@ -100,7 +100,7 @@ class TestUAStatusApi:
         self,
         status_api: test_utils.RestServiceTestCase,
     ):
-        url = urljoin(status_api.base_url, "kind/foo/resources/")
+        url = parse.urljoin(status_api.base_url, "kind/foo/resources/")
 
         response = requests.get(url)
 
@@ -118,7 +118,7 @@ class TestUAStatusApi:
         ).to_ua_resource(kind="/v1/kind/foo")
         view = resource.dump_to_simple_view()
 
-        url = urljoin(status_api.base_url, "kind/foo/resources/")
+        url = parse.urljoin(status_api.base_url, "kind/foo/resources/")
 
         response = requests.post(url, json=view)
         output = response.json()
@@ -138,7 +138,7 @@ class TestUAStatusApi:
         ).to_ua_resource(kind="/v1/kind/foo")
         view = resource.dump_to_simple_view()
 
-        url = urljoin(status_api.base_url, "kind/foo/resources/")
+        url = parse.urljoin(status_api.base_url, "kind/foo/resources/")
 
         response = requests.post(url, json=view)
         output = response.json()
@@ -152,7 +152,7 @@ class TestUAStatusApi:
         view.pop("created_at")
         view.pop("updated_at")
 
-        url = urljoin(status_api.base_url, f"kind/foo/resources/{uuid}")
+        url = parse.urljoin(status_api.base_url, f"kind/foo/resources/{uuid}")
 
         response = requests.put(url, json=view)
         output = response.json()
@@ -172,7 +172,7 @@ class TestUAStatusApi:
         ).to_ua_resource(kind="/v1/kind/foo")
         view = resource.dump_to_simple_view()
 
-        url = urljoin(status_api.base_url, "kind/foo/resources/")
+        url = parse.urljoin(status_api.base_url, "kind/foo/resources/")
 
         response = requests.post(url, json=view)
         output = response.json()
@@ -180,7 +180,7 @@ class TestUAStatusApi:
         assert response.status_code == 201
         assert output["uuid"] == str(uuid)
 
-        url = urljoin(status_api.base_url, f"kind/foo/resources/{uuid}")
+        url = parse.urljoin(status_api.base_url, f"kind/foo/resources/{uuid}")
 
         response = requests.delete(url)
 
@@ -198,12 +198,12 @@ class TestUAStatusApi:
         ).to_ua_resource(kind="/v1/kind/foo")
         view = resource.dump_to_simple_view()
 
-        url = urljoin(status_api.base_url, "kind/foo/resources/")
+        url = parse.urljoin(status_api.base_url, "kind/foo/resources/")
 
         response = requests.post(url, json=view)
         assert response.status_code == 201
 
-        url = urljoin(status_api.base_url, "kind/")
+        url = parse.urljoin(status_api.base_url, "kind/")
 
         response = requests.get(url)
         output = response.json()
@@ -225,7 +225,9 @@ class TestUAStatusApi:
         )
         node_key.save()
 
-        url = urljoin(status_api.base_url, f"node_verifiers/{node_uuid}/actions/verify")
+        url = parse.urljoin(
+            status_api.base_url, f"node_verifiers/{node_uuid}/actions/verify"
+        )
         response = requests.get(url)
         output = response.json()
 
@@ -239,7 +241,9 @@ class TestUAStatusApi:
         """Test verify returns 404 when node encryption key doesn't exist."""
         node_uuid = sys_uuid.uuid4()
 
-        url = urljoin(status_api.base_url, f"node_verifiers/{node_uuid}/actions/verify")
+        url = parse.urljoin(
+            status_api.base_url, f"node_verifiers/{node_uuid}/actions/verify"
+        )
         response = requests.get(url)
 
         # The framework returns 404 when the resource is not found

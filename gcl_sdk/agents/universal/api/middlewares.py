@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from http import client as http_client
 
-from gcl_iam.middlewares import EndpointComparator
+from gcl_iam import middlewares
 from restalchemy.api.middlewares import contexts as mw_contexts
 from restalchemy.api.middlewares import errors as mw_errors
 
@@ -55,7 +55,7 @@ class SdkContextMiddleware(mw_contexts.ContextMiddleware):
             context_kwargs=context_kwargs,
         )
         self._skip_sdk_endpoints = (
-            [EndpointComparator(e) for e in skip_sdk_endpoints]
+            [middlewares.EndpointComparator(e) for e in skip_sdk_endpoints]
             if skip_sdk_endpoints
             else []
         )

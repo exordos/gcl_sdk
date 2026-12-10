@@ -17,13 +17,13 @@
 from __future__ import annotations
 
 from unittest import mock
-from urllib.parse import urljoin
+from urllib import parse
 import uuid as sys_uuid
 
 from bazooka import exceptions as bzk_exceptions
+from gcl_iam import drivers
+from gcl_iam import enforcers
 from gcl_iam import exceptions as iam_exceptions
-from gcl_iam.drivers import DummyDriver
-from gcl_iam.enforcers import Enforcer
 from oslo_config import cfg
 import pytest
 import requests
@@ -31,8 +31,7 @@ from restalchemy.common import contexts
 
 from gcl_sdk.agents.universal.dm import models
 from gcl_sdk.audit.api import controllers as audit_controllers
-from gcl_sdk.audit.dm.models import AuditDeliveryEvent
-from gcl_sdk.audit.dm.models import AuditLogSQLStorableMixin
+from gcl_sdk.audit.dm import models as dm_models
 from gcl_sdk.audit.services import senders as audit_senders
 from gcl_sdk.tests.functional import conftest
 from gcl_sdk.tests.functional import utils as test_utils
@@ -44,15 +43,17 @@ PROJECT_ID = sys_uuid.UUID("00000000-0000-0000-0000-000000000001")
 PROJECT_ID_2 = sys_uuid.UUID("00000000-0000-0000-0000-000000000002")
 
 
-class UniversalAgentAuditMixin(AuditLogSQLStorableMixin, models.UniversalAgent):
+class UniversalAgentAuditMixin(
+    dm_models.AuditLogSQLStorableMixin, models.UniversalAgent
+):
     __audit_resource_type__ = "universal_agent"
     __audit_service_name__ = "gcl_sdk"
 
 
 class DummyIamContext:
     def __init__(self, permissions, project_id):
-        self.enforcer = Enforcer(permissions)
-        self._introspection_info = DummyDriver().get_introspection_info(None)
+        self.enforcer = enforcers.Enforcer(permissions)
+        self._introspection_info = drivers.DummyDriver().get_introspection_info(None)
         self._introspection_info["project_id"] = str(project_id) if project_id else None
 
     def introspection_info(self):
@@ -93,7 +94,7 @@ class TestAuditApi:
         audit_api_service.teardown_method()
 
     def test_no_audit(self, audit_api: test_utils.RestServiceTestCase):
-        url = urljoin(audit_api.base_url, "audit/")
+        url = parse.urljoin(audit_api.base_url, "audit/")
         self._set_context()
         response = requests.get(url)
         assert response.json() == []
@@ -104,10 +105,10 @@ class TestAuditApi:
         uuid_a = sys_uuid.uuid4()
         agent_a = UniversalAgentAuditMixin(name="Agent A", uuid=uuid_a, node=uuid_a)
         agent_a.insert()
-        audit = AuditDeliveryEvent.objects.get_one(
+        audit = dm_models.AuditDeliveryEvent.objects.get_one(
             filters={"resource_uuid": agent_a.uuid}
         )
-        url = urljoin(audit_api.base_url, f"audit/{audit.uuid}")
+        url = parse.urljoin(audit_api.base_url, f"audit/{audit.uuid}")
         response = requests.get(url)
         output = response.json()
         expected = {
@@ -128,7 +129,7 @@ class TestAuditApi:
         uuid_a = sys_uuid.uuid4()
         agent_a = UniversalAgentAuditMixin(name="Agent A", uuid=uuid_a, node=uuid_a)
         agent_a.insert()
-        audit = AuditDeliveryEvent.objects.get_one(
+        audit = dm_models.AuditDeliveryEvent.objects.get_one(
             filters={"resource_uuid": agent_a.uuid}
         )
         assert audit.project_id is None
@@ -151,8 +152,8 @@ class TestAuditApi:
         agent_b = UniversalAgentAuditMixin(name="Agent B", uuid=uuid_b, node=uuid_b)
         agent_a.insert()
         agent_b.insert()
-        audits = AuditDeliveryEvent.objects.get_all()
-        url = urljoin(audit_api.base_url, "audit/")
+        audits = dm_models.AuditDeliveryEvent.objects.get_all()
+        url = parse.urljoin(audit_api.base_url, "audit/")
         response = requests.get(url)
         output = response.json()
         assert response.status_code == 200
@@ -174,7 +175,7 @@ class TestAuditApi:
         UniversalAgentAuditMixin(name="Agent B", uuid=uuid_b, node=uuid_b).insert()
 
         self._set_context(project_id=PROJECT_ID)
-        response = requests.get(urljoin(audit_api.base_url, "audit/"))
+        response = requests.get(parse.urljoin(audit_api.base_url, "audit/"))
 
         assert response.status_code == 200
         assert {event["resource_uuid"] for event in response.json()} == {str(uuid_a)}
@@ -201,7 +202,7 @@ class TestAuditApi:
             permissions=("audit.events.read_all",),
             project_id=None,
         )
-        response = requests.get(urljoin(audit_api.base_url, "audit/"))
+        response = requests.get(parse.urljoin(audit_api.base_url, "audit/"))
 
         assert response.status_code == 200
         assert {event["resource_uuid"] for event in response.json()} == {
@@ -228,10 +229,10 @@ class TestAuditApi:
             uuid=resource_uuid,
             node=resource_uuid,
         ).insert()
-        event = AuditDeliveryEvent.objects.get_one(
+        event = dm_models.AuditDeliveryEvent.objects.get_one(
             filters={"resource_uuid": resource_uuid}
         )
-        assert event.status == AuditDeliveryEvent.STATUS.NEW.value
+        assert event.status == dm_models.AuditDeliveryEvent.STATUS.NEW.value
 
         audit_client = mock.Mock()
         service = audit_senders.AuditSenderService(
@@ -240,7 +241,7 @@ class TestAuditApi:
         )
         service._iteration()
 
-        delivered = AuditDeliveryEvent.objects.get_one_or_none(
+        delivered = dm_models.AuditDeliveryEvent.objects.get_one_or_none(
             filters={"uuid": event.uuid}
         )
         assert delivered is None
@@ -273,7 +274,7 @@ class TestAuditApi:
             uuid=resource_uuid,
             node=resource_uuid,
         ).insert()
-        event = AuditDeliveryEvent.objects.get_one(
+        event = dm_models.AuditDeliveryEvent.objects.get_one(
             filters={"resource_uuid": resource_uuid}
         )
         original_updated_at = event.updated_at
@@ -288,7 +289,9 @@ class TestAuditApi:
         )
         service._iteration()
 
-        persisted = AuditDeliveryEvent.objects.get_one(filters={"uuid": event.uuid})
-        assert persisted.status == AuditDeliveryEvent.STATUS.ERROR.value
+        persisted = dm_models.AuditDeliveryEvent.objects.get_one(
+            filters={"uuid": event.uuid}
+        )
+        assert persisted.status == dm_models.AuditDeliveryEvent.STATUS.ERROR.value
         assert persisted.created_at == event.created_at
         assert persisted.updated_at == original_updated_at

@@ -14,10 +14,10 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from pathlib import Path
+import pathlib
 import subprocess
-from unittest.mock import patch
-from uuid import uuid4
+from unittest import mock
+import uuid
 
 import pytest
 
@@ -47,7 +47,10 @@ def test_ost_configuration_accepts_ipv6_and_dedicated_directory():
     ],
 )
 def test_ost_configuration_rejects_invalid_service_arguments(location, bind):
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="Invalid OST backing URI|must be an absolute file:/// directory URI|RawStor bind must be a host and port",
+    ):
         storage_capacity.validate_ost_configuration(location, bind)
 
 
@@ -64,13 +67,13 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(
         rawstor_node,
         "_prepare_file_backing",
-        lambda path: Path(path).mkdir(exist_ok=True),
+        lambda path: pathlib.Path(path).mkdir(exist_ok=True),
     )
     monkeypatch.setattr(rawstor_node, "OST_UNIT_DIR", tmp_path / "units")
     monkeypatch.setattr(rawstor_node, "OST_CONFIG_DIR", tmp_path / "config")
     model = rawstor_node.MetaStorageNode(
-        uuid=uuid4(),
-        cluster=uuid4(),
+        uuid=uuid.uuid4(),
+        cluster=uuid.uuid4(),
         driver_spec=rawstor_specs.RawstorNodeAgentSpec(
             endpoint="ost://host:7777",
             location=f"file://{tmp_path}/data",
@@ -85,10 +88,10 @@ def node(tmp_path, monkeypatch):
 def test_reconcile_starts_ost_with_registration_and_checks_systemd(node):
     model, module = node
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
-        patch("rawstor.Location") as location,
+        mock.patch("rawstor.Location") as location,
     ):
         model.dump_to_dp()
         assert model.status == "ACTIVE"
@@ -110,11 +113,11 @@ def test_reconcile_starts_ost_with_registration_and_checks_systemd(node):
 
 def test_inactive_ost_is_not_reported_ready(node):
     model, module = node
-    with patch.object(
+    with mock.patch.object(
         module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
     ):
         model.dump_to_dp()
-    with patch.object(
+    with mock.patch.object(
         module.subprocess, "run", return_value=subprocess.CompletedProcess([], 3)
     ):
         with pytest.raises(module.driver_exc.ResourceNotFound):
@@ -123,7 +126,7 @@ def test_inactive_ost_is_not_reported_ready(node):
 
 def test_failed_service_start_is_not_reported_ready(node):
     model, module = node
-    with patch.object(
+    with mock.patch.object(
         module.subprocess,
         "run",
         side_effect=subprocess.CalledProcessError(1, "systemctl"),
@@ -135,17 +138,17 @@ def test_failed_service_start_is_not_reported_ready(node):
 
 def test_update_restarts_changed_bind_and_delete_preserves_backing_data(node):
     model, module = node
-    from pathlib import Path
+    import pathlib
 
-    backing = Path(model.driver_spec.location.removeprefix("file://"))
+    backing = pathlib.Path(model.driver_spec.location.removeprefix("file://"))
     backing.mkdir()
     data = backing / "data"
     data.write_text("keep")
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
-        patch("rawstor.Location"),
+        mock.patch("rawstor.Location"),
     ):
         model.dump_to_dp()
         run.reset_mock()
@@ -189,9 +192,9 @@ def test_native_ost_launch_from_reconciled_config(node, monkeypatch, tmp_path, b
         if args[0] == "zfs":
             return real_run(args, **kwargs)
         elif args[0] == "install":
-            from pathlib import Path
+            import pathlib
 
-            Path(args[-1]).mkdir(exist_ok=True)
+            pathlib.Path(args[-1]).mkdir(exist_ok=True)
         elif args[1] == "enable" and not processes:
             config = dict(
                 line.split("=", 1)
@@ -270,10 +273,10 @@ def test_agent_delete_does_not_contact_or_restart_an_unreachable_ost(node, tmp_p
     driver.start()
     resource = model.to_ua_resource("storage_node")
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
-        patch("rawstor.Location") as location,
+        mock.patch("rawstor.Location") as location,
     ):
         location.return_value.info.side_effect = OSError("unreachable")
         driver.delete(resource)
@@ -309,11 +312,11 @@ def test_native_backing_is_not_prepared_by_agent(node, location):
     model, module = node
     model.driver_spec.location = location
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
-        patch("rawstor.Location"),
-        patch.object(module, "_prepare_file_backing") as prepare_file,
+        mock.patch("rawstor.Location"),
+        mock.patch.object(module, "_prepare_file_backing") as prepare_file,
     ):
         model.dump_to_dp()
         prepare_file.assert_not_called()
@@ -332,21 +335,21 @@ def test_native_backing_is_not_prepared_by_agent(node, location):
 def test_restore_reads_changed_config_without_applying_it(node):
     model, module = node
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ),
-        patch("rawstor.Location"),
+        mock.patch("rawstor.Location"),
     ):
         model.dump_to_dp()
     config = module.OST_CONFIG_DIR / f"{model.uuid}.conf"
     content = "BIND_ADDR=127.0.0.1:8888\nLOCATION=file:///other/ost\nMDS=mds://core:7776/\nADVERTISE=ost://127.0.0.1:8888\nDOMAIN_PATH=server\n"
     config.write_text(content)
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
-        patch("rawstor.Location"),
-        patch.object(module, "_write_if_changed") as write,
+        mock.patch("rawstor.Location"),
+        mock.patch.object(module, "_write_if_changed") as write,
     ):
         model.restore_from_dp()
     write.assert_not_called()
@@ -362,7 +365,7 @@ def test_restore_missing_ost_does_not_create_it(node):
     from gcl_sdk.agents.universal.drivers import exceptions
 
     model, module = node
-    with patch.object(module.subprocess, "run") as run:
+    with mock.patch.object(module.subprocess, "run") as run:
         with pytest.raises(exceptions.ResourceNotFound):
             model.restore_from_dp()
     run.assert_not_called()
@@ -374,14 +377,16 @@ def test_restore_missing_ost_does_not_create_it(node):
     ["file:///etc", "file:///opt/universal_agent/.venv/bin", "file:///usr/bin"],
 )
 def test_rejects_system_backing_paths(location):
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match="dedicated directory below an approved storage root"
+    ):
         storage_capacity.validate_ost_configuration(location, "127.0.0.1:7777")
 
 
 def test_backing_symlink_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(storage_capacity, "OST_BACKING_ROOTS", (str(tmp_path),))
     (tmp_path / "link").symlink_to("/etc", target_is_directory=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must not traverse symlinks"):
         storage_capacity.validate_ost_configuration(
             f"file://{tmp_path}/link", "127.0.0.1:7777"
         )
@@ -390,10 +395,10 @@ def test_backing_symlink_is_rejected(tmp_path, monkeypatch):
 def test_restart_failure_preserves_configuration_for_retry(node):
     model, module = node
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ),
-        patch("rawstor.Location"),
+        mock.patch("rawstor.Location"),
     ):
         model.dump_to_dp()
     config = module.OST_CONFIG_DIR / f"{model.uuid}.conf"
@@ -408,16 +413,16 @@ def test_restart_failure_preserves_configuration_for_retry(node):
         return subprocess.CompletedProcess(args, 0)
 
     with (
-        patch.object(module.subprocess, "run", side_effect=restart),
+        mock.patch.object(module.subprocess, "run", side_effect=restart),
         pytest.raises(subprocess.CalledProcessError),
     ):
         model.update_on_dp()
     assert config.read_text() == original
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
-        patch("rawstor.Location"),
+        mock.patch("rawstor.Location"),
     ):
         model.update_on_dp()
     assert ["systemctl", "restart", model.unit_name] in [
@@ -443,5 +448,5 @@ def test_ost_configuration_accepts_dns_bind():
     ],
 )
 def test_ost_configuration_rejects_unsafe_dns_bind(bind):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="RawStor bind must be a host and port"):
         storage_capacity.validate_ost_configuration("lvm://vg", bind)

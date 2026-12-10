@@ -27,12 +27,12 @@ from resources that sat in IN_PROGRESS forever because of it.
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock
+from unittest import mock
 import uuid as sys_uuid
 
 from gcl_sdk.agents.universal import utils
 from gcl_sdk.agents.universal.dm import models
-from gcl_sdk.agents.universal.drivers.direct import DirectAgentDriver
+from gcl_sdk.agents.universal.drivers import direct
 from gcl_sdk.agents.universal.storage import base as storage_base
 from gcl_sdk.agents.universal.storage import common
 from gcl_sdk.agents.universal.storage import fs
@@ -400,8 +400,8 @@ class TestTargetFieldsFileStorage:
         assert item.target_fields == shape
 
 
-def _driver(client, storage, capability: str) -> DirectAgentDriver:
-    class _Drv(DirectAgentDriver):
+def _driver(client, storage, capability: str) -> direct.DirectAgentDriver:
+    class _Drv(direct.DirectAgentDriver):
         def get_capabilities(self) -> list[str]:
             return [capability]
 
@@ -418,7 +418,7 @@ class TestDirectDriverSettles:
     """
 
     def test_pool_created_from_a_manifest_without_weight(self, tmp_path):
-        client = MagicMock()
+        client = mock.MagicMock()
         storage = fs.TargetFieldsFileStorage(str(tmp_path / "pool.json"))
         kind = "em_core_network_lb_backend_pools"
         drv = _driver(client, storage, kind)
@@ -433,7 +433,7 @@ class TestDirectDriverSettles:
 
     def test_route_listed_after_a_restart(self, tmp_path):
         """The steady-state path: the shape comes back off disk."""
-        client = MagicMock()
+        client = mock.MagicMock()
         path = str(tmp_path / "route.json")
         common.JsonFileStorageSingleton._instances.pop(path, None)
         storage = fs.TargetFieldsFileStorage(path)
@@ -470,7 +470,7 @@ class TestDirectDriverSettles:
             json.dumps({kind: {str(POOL_UUID): sorted(POOL_TARGET.keys())}})
         )
 
-        client = MagicMock()
+        client = mock.MagicMock()
         drv = _driver(client, fs.TargetFieldsFileStorage(path), kind)
         target = models.Resource.from_value(POOL_TARGET, kind)
         target.calculate_hash()
@@ -488,7 +488,7 @@ class TestDirectDriverSettles:
         assert after.hash == target.hash
 
     def test_a_real_change_still_needs_an_update(self, tmp_path):
-        client = MagicMock()
+        client = mock.MagicMock()
         storage = fs.TargetFieldsFileStorage(str(tmp_path / "drift.json"))
         kind = "em_core_network_lb_backend_pools"
         drv = _driver(client, storage, kind)

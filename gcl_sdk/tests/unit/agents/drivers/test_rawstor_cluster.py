@@ -19,9 +19,8 @@ import socket
 import subprocess
 import time
 import types
-from unittest.mock import call
-from unittest.mock import patch
-from urllib.parse import urlparse
+from unittest import mock
+from urllib import parse
 import uuid as sys_uuid
 
 import pytest
@@ -32,7 +31,7 @@ import pytest
 # test_exordos_hyper.py for the same pattern.
 pytest.importorskip("rawstor")
 
-import rawstor  # noqa: E402
+import rawstor
 
 rawstor.initialize(insecure=True)
 
@@ -103,7 +102,7 @@ class TestRawstorStorageClusterDriver:
             KIND = "other"
 
         cluster = types.SimpleNamespace(driver_spec=_OtherSpec())
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Unsupported driver spec kind"):
             rawstor_cluster.RawstorStorageClusterDriver(cluster)
 
     def test_capacity_usable_comes_from_location_info(self, tmp_path, monkeypatch):
@@ -237,7 +236,7 @@ class TestCoreMDSLifecycle:
         self, tmp_path, monkeypatch
     ):
         driver = self._driver(tmp_path, monkeypatch)
-        with patch.object(rawstor_cluster.subprocess, "run"):
+        with mock.patch.object(rawstor_cluster.subprocess, "run"):
             driver.configure()
         config = tmp_path / "config" / f"{driver._cluster.uuid}.conf"
         values = dict(line.split("=", 1) for line in config.read_text().splitlines())
@@ -254,7 +253,7 @@ class TestCoreMDSLifecycle:
         self, tmp_path, monkeypatch
     ):
         driver = self._driver(tmp_path, monkeypatch)
-        with patch.object(rawstor_cluster.subprocess, "run") as run:
+        with mock.patch.object(rawstor_cluster.subprocess, "run") as run:
             driver.configure()
             run.reset_mock()
             driver._spec.nodes.clear()
@@ -267,7 +266,7 @@ class TestCoreMDSLifecycle:
         self, tmp_path, monkeypatch
     ):
         driver = self._driver(tmp_path, monkeypatch)
-        with patch.object(rawstor_cluster.subprocess, "run"):
+        with mock.patch.object(rawstor_cluster.subprocess, "run"):
             driver.configure()
         config = tmp_path / "config" / f"{driver._cluster.uuid}.conf"
         previous = config.read_text()
@@ -277,11 +276,11 @@ class TestCoreMDSLifecycle:
             if "restart" in args:
                 raise subprocess.CalledProcessError(1, args)
 
-        with patch.object(rawstor_cluster.subprocess, "run", side_effect=fail):
+        with mock.patch.object(rawstor_cluster.subprocess, "run", side_effect=fail):
             with pytest.raises(subprocess.CalledProcessError):
                 driver.configure()
         assert config.read_text() == previous
-        with patch.object(rawstor_cluster.subprocess, "run") as retry:
+        with mock.patch.object(rawstor_cluster.subprocess, "run") as retry:
             driver.configure()
         assert any("restart" in c.args[0] for c in retry.call_args_list)
 
@@ -289,17 +288,17 @@ class TestCoreMDSLifecycle:
         self, tmp_path, monkeypatch
     ):
         driver = self._driver(tmp_path, monkeypatch)
-        with patch.object(rawstor_cluster.subprocess, "run"):
+        with mock.patch.object(rawstor_cluster.subprocess, "run"):
             driver.configure()
         config = tmp_path / "config" / f"{driver._cluster.uuid}.conf"
         config.write_text(config.read_text().replace("10.20.0.2", "127.0.0.1"))
         with (
-            patch.object(
+            mock.patch.object(
                 rawstor_cluster.subprocess,
                 "run",
                 return_value=subprocess.CompletedProcess([], 0),
             ) as run,
-            patch.object(rawstor_cluster, "_write_if_changed") as write,
+            mock.patch.object(rawstor_cluster, "_write_if_changed") as write,
         ):
             driver.restore()
         assert driver._spec.endpoint == "mds://127.0.0.1:7776/"
@@ -310,7 +309,7 @@ class TestCoreMDSLifecycle:
 
     def test_missing_witness_configuration_is_reconciled(self, tmp_path, monkeypatch):
         driver = self._driver(tmp_path, monkeypatch)
-        with patch.object(rawstor_cluster.subprocess, "run"):
+        with mock.patch.object(rawstor_cluster.subprocess, "run"):
             driver.configure()
         config = tmp_path / "config" / f"{driver._cluster.uuid}.conf"
         config.write_text(
@@ -326,13 +325,13 @@ class TestCoreMDSLifecycle:
         db = tmp_path / "state" / str(driver._cluster.uuid) / "mds.db"
         db.parent.mkdir(parents=True)
         db.write_text("persistent")
-        with patch.object(rawstor_cluster.subprocess, "run") as run:
+        with mock.patch.object(rawstor_cluster.subprocess, "run") as run:
             driver.configure()
             driver.delete()
         assert db.read_text() == "persistent"
         assert not (tmp_path / "config" / f"{driver._cluster.uuid}.conf").exists()
         assert (
-            call(["systemctl", "disable", "--now", driver.unit_name], check=True)
+            mock.call(["systemctl", "disable", "--now", driver.unit_name], check=True)
             in run.call_args_list
         )
 
@@ -416,13 +415,13 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             cluster.driver_spec.endpoint = f"mds://127.0.0.1:{port()}/"
             cluster.driver_spec.nodes.clear()
             driver = rawstor_cluster.RawstorStorageClusterDriver(cluster)
-            with patch.object(rawstor_cluster.subprocess, "run"):
+            with mock.patch.object(rawstor_cluster.subprocess, "run"):
                 driver.configure()
             db = tmp_path / "state" / str(cluster.uuid) / "mds.db"
             db.parent.mkdir(parents=True)
             args = [
                 "--bind",
-                urlparse(cluster.driver_spec.endpoint).netloc,
+                parse.urlparse(cluster.driver_spec.endpoint).netloc,
                 "--db",
                 f"sqlite://{db}",
                 "--id",
@@ -434,7 +433,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             ]
             mds = start(os.environ["RAWSTOR_TEST_MDS"], args)
             location = rawstor.Location(cluster.driver_spec.endpoint)
-            wait_for(lambda: location.info())
+            wait_for(lambda location=location: location.info())
             node_id = str(sys_uuid.uuid4())
             ost_endpoint = f"ost://127.0.0.1:{port()}"
             backing = tmp_path / f"data{index}"
@@ -443,7 +442,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
                 os.environ["RAWSTOR_TEST_OST"],
                 [
                     "--bind",
-                    urlparse(ost_endpoint).netloc,
+                    parse.urlparse(ost_endpoint).netloc,
                     "--id",
                     node_id,
                     "--mds",
@@ -462,7 +461,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
                 }
             }
             wait_for(
-                lambda: (
+                lambda ost_endpoint=ost_endpoint, location=location: (
                     ost_endpoint in set(location.locations())
                     and location.info().total > 0
                 )
@@ -470,7 +469,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             account = str(sys_uuid.uuid4())
             location.create_account(account)
             target = rawstor.Target(
-                f"mds://{account}@127.0.0.1:{urlparse(cluster.driver_spec.endpoint).port}/{sys_uuid.uuid4()}"
+                f"mds://{account}@127.0.0.1:{parse.urlparse(cluster.driver_spec.endpoint).port}/{sys_uuid.uuid4()}"
             )
             target.create(
                 size=1 << 30, width=1, chunk_size=1 << 30, failure_domain="server"

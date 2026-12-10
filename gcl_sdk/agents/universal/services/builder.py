@@ -1180,7 +1180,7 @@ class UniversalBuilderService(
         if len(instances) != len(resources):
             raise RuntimeError("Number of instances and resources not equal")
 
-        return list(zip(instances, resources))
+        return list(zip(instances, resources, strict=False))
 
     def _get_resources_by_masters(
         self,

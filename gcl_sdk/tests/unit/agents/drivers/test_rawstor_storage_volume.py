@@ -1,15 +1,14 @@
 #    Copyright 2026 Genesis Corporation.
 #    Licensed under the Apache License, Version 2.0 (the "License").
 
-from types import SimpleNamespace
-from unittest.mock import Mock
-from unittest.mock import call
+import types
+from unittest import mock
 import uuid
 
 import pytest
 
 pytest.importorskip("rawstor")
-from gcl_sdk.agents.universal.drivers import rawstor_cluster as storage  # noqa: E402
+from gcl_sdk.agents.universal.drivers import rawstor_cluster as storage
 
 
 @pytest.fixture
@@ -24,19 +23,19 @@ def object_job():
         size=8,
     )
     state = {"size": None}
-    target = Mock()
+    target = mock.Mock()
 
     def spec():
         if state["size"] is None:
             raise FileNotFoundError()
-        return SimpleNamespace(size=state["size"], chunk_size=1 << 30)
+        return types.SimpleNamespace(size=state["size"], chunk_size=1 << 30)
 
     target.spec.side_effect = spec
     target.create.side_effect = lambda **kwargs: state.update(size=kwargs["size"])
     target.resize.side_effect = lambda size: state.update(size=size)
-    bindings = Mock()
+    bindings = mock.Mock()
     bindings.Target.return_value = target
-    cluster = Mock()
+    cluster = mock.Mock()
     cluster.load_driver.return_value.bindings = bindings
     return job, cluster, bindings, target, state
 
@@ -54,8 +53,8 @@ def test_core_creates_account_and_object_idempotently(object_job):
     bindings.Location.return_value.create_account.side_effect = FileExistsError()
     job.dump_to_dp(cluster)
     assert bindings.Location.return_value.create_account.call_args_list == [
-        call(str(job.project_id)),
-        call(str(job.project_id)),
+        mock.call(str(job.project_id)),
+        mock.call(str(job.project_id)),
     ]
     assert target.create.call_count == 1
     assert job.status == "ACTIVE"

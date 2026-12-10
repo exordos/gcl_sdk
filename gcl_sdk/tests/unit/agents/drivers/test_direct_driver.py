@@ -15,16 +15,15 @@
 #    under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest import mock
 import uuid as sys_uuid
 
 import pytest
 
 from gcl_sdk.agents.universal.clients.backend import exceptions as client_exc
 from gcl_sdk.agents.universal.dm import models
+from gcl_sdk.agents.universal.drivers import direct
 from gcl_sdk.agents.universal.drivers import exceptions as driver_exc
-from gcl_sdk.agents.universal.drivers.direct import DirectAgentDriver
-from gcl_sdk.agents.universal.drivers.direct import ResourceTransformer
 from gcl_sdk.agents.universal.storage import base as storage_base
 from gcl_sdk.agents.universal.storage import exceptions as storage_exc
 
@@ -40,12 +39,12 @@ def _make_resource(
 
 
 def _driver_with_caps(
-    client_mock: MagicMock,
-    storage_mock: MagicMock,
+    client_mock: mock.MagicMock,
+    storage_mock: mock.MagicMock,
     caps: list[str],
-    transformer_map: dict[str, ResourceTransformer] | None = None,
+    transformer_map: dict[str, direct.ResourceTransformer] | None = None,
 ):
-    class _Drv(DirectAgentDriver):
+    class _Drv(direct.DirectAgentDriver):
         def get_capabilities(self) -> list[str]:
             return caps
 
@@ -58,8 +57,8 @@ def _driver_with_caps(
 
 class TestDirectDriver:
     def test_start_and_finalize(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
 
         drv = _driver_with_caps(client, storage, caps=["config"])
 
@@ -70,8 +69,8 @@ class TestDirectDriver:
         storage.persist.assert_called_once_with()
 
     def test_validate_unsupported_kind_raises(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(
             client, storage, caps=["config"]
         )  # only 'config' supported
@@ -94,8 +93,8 @@ class TestDirectDriver:
             drv.delete(res)
 
     def test_get_success_when_client_and_storage_ok(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         res = _make_resource("config")
@@ -128,8 +127,8 @@ class TestDirectDriver:
         assert actual.value == client_value
 
     def test_get_not_found_maps_exceptions(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         res = _make_resource("config")
@@ -149,8 +148,8 @@ class TestDirectDriver:
             drv.get(res)
 
     def test_list_collects_intersection_of_storage_and_client(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         # Storage has two items
@@ -191,8 +190,8 @@ class TestDirectDriver:
         client.list.assert_called_once_with("config")
 
     def test_create_success_and_storage_create_called_before_client(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         res = _make_resource("config")
@@ -223,8 +222,8 @@ class TestDirectDriver:
         # Do not assert strict cross-mock ordering; just ensure both were called
 
     def test_create_maps_already_exists_exception(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         res = _make_resource("config")
@@ -234,8 +233,8 @@ class TestDirectDriver:
             drv.create(res)
 
     def test_update_success(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         res = _make_resource("config")
@@ -258,16 +257,18 @@ class TestDirectDriver:
         assert actual.value == client_resp
 
     def test_update_success_applies_transformer_map_on_model_response(self):
-        client = MagicMock()
-        storage = MagicMock()
-        transformer_map = {"config": ResourceTransformer(ignore_null_attributes=True)}
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
+        transformer_map = {
+            "config": direct.ResourceTransformer(ignore_null_attributes=True)
+        }
         drv = _driver_with_caps(
             client, storage, caps=["config"], transformer_map=transformer_map
         )
 
         res = _make_resource("config", value={"uuid": str(sys_uuid.uuid4()), "a": 1})
 
-        model_obj = MagicMock()
+        model_obj = mock.MagicMock()
         model_obj.get_resource_ignore_fields.return_value = set()
         model_obj.dump_to_simple_view.return_value = {
             "uuid": str(res.uuid),
@@ -288,8 +289,8 @@ class TestDirectDriver:
         }
 
     def test_update_maps_not_found_exception(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         res = _make_resource("config")
@@ -299,8 +300,8 @@ class TestDirectDriver:
             drv.update(res)
 
     def test_delete_calls_client_and_storage_even_if_client_not_found(self):
-        client = MagicMock()
-        storage = MagicMock()
+        client = mock.MagicMock()
+        storage = mock.MagicMock()
         drv = _driver_with_caps(client, storage, caps=["config"])
 
         res = _make_resource("config")

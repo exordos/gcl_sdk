@@ -18,12 +18,12 @@ from __future__ import annotations
 import abc
 import logging
 import os
-from pathlib import Path
+import pathlib
 import subprocess
 import tempfile
 import time
 import typing as tp
-from urllib.parse import urlparse
+from urllib import parse
 import uuid as sys_uuid
 
 import rawstor
@@ -51,17 +51,17 @@ AbstractStorageClusterDriverSpec = pool_base.AbstractStorageClusterDriverSpec
 RawstorStorageClusterDriverSpec = pool_base.RawstorStorageClusterAgentSpec
 
 
-MDS_CONFIG_DIR = Path("/etc/rawstor/mds")
-MDS_STATE_DIR = Path("/var/lib/rawstor/mds")
+MDS_CONFIG_DIR = pathlib.Path("/etc/rawstor/mds")
+MDS_STATE_DIR = pathlib.Path("/var/lib/rawstor/mds")
 _TOPOLOGY_WEIGHT = 100
 
 
-def _write_if_changed(path: Path, content: str) -> bool:
+def _write_if_changed(path: pathlib.Path, content: str) -> bool:
     if path.exists() and path.read_text() == content:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
-        temporary = Path(f.name)
+        temporary = pathlib.Path(f.name)
         try:
             f.write(content)
             f.flush()
@@ -88,12 +88,15 @@ class AbstractStorageClusterDriver(abc.ABC):
 
     def configure(self) -> None:
         """Apply backend configuration when the driver requires it."""
+        return None
 
     def restore(self) -> None:
         """Read backend configuration without changing the data plane."""
+        return None
 
     def delete(self) -> None:
         """Remove backend configuration when the driver owns it."""
+        return None
 
     @abc.abstractmethod
     def get_capacity(self) -> tp.Collection[pool_base.AbstractStoragePool]:
@@ -132,7 +135,7 @@ class RawstorStorageClusterDriver(AbstractStorageClusterDriver):
         }
 
     def configure(self) -> None:
-        mds = urlparse(self._spec.endpoint)
+        mds = parse.urlparse(self._spec.endpoint)
         if (
             mds.scheme != "mds"
             or mds.path not in ("", "/")
@@ -352,10 +355,10 @@ class MetaStorageVolume(meta.MetaDataPlaneModel):
     def _target(self, cluster):
         if cluster is None:
             raise RuntimeError("Storage cluster is not ready")
-        from urllib.parse import urlsplit, urlunsplit
+        from urllib import parse
 
-        parsed = urlsplit(self.storage_location)
-        address = urlunsplit(
+        parsed = parse.urlsplit(self.storage_location)
+        address = parse.urlunsplit(
             (
                 parsed.scheme,
                 f"{self.project_id}@{parsed.netloc}",

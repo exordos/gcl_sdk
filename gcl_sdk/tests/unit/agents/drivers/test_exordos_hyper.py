@@ -16,8 +16,8 @@
 
 import os
 import subprocess
-from types import SimpleNamespace
-from unittest.mock import MagicMock
+import types
+from unittest import mock
 import uuid as sys_uuid
 from xml.etree import ElementTree as ET
 
@@ -72,11 +72,13 @@ def file_objects(monkeypatch):
 
     def provision(driver, volume):
         uri = driver._target_uri(volume.uuid, driver._rawstor_address(volume))
-        target = MagicMock(uri=uri, account=str(volume.project_id))
-        target.spec.return_value = SimpleNamespace(
+        target = mock.MagicMock(uri=uri, account=str(volume.project_id))
+        target.spec.return_value = types.SimpleNamespace(
             size=volume.size << 30, chunk_size=1 << 30
         )
-        target.meta.return_value = [SimpleNamespace(account=str(volume.project_id))]
+        target.meta.return_value = [
+            types.SimpleNamespace(account=str(volume.project_id))
+        ]
         targets[uri] = target
         return target
 
@@ -183,11 +185,11 @@ class TestVolumeLifecycle:
             size=2,
             storage_location="mds://10.20.0.2:7776/",
         )
-        target = MagicMock()
-        target.spec.return_value = SimpleNamespace(size=2 << 30)
-        factory = MagicMock(return_value=target)
+        target = mock.MagicMock()
+        target.spec.return_value = types.SimpleNamespace(size=2 << 30)
+        factory = mock.MagicMock(return_value=target)
         monkeypatch.setattr(exordos_hyper.rawstor, "Target", factory)
-        registry = MagicMock()
+        registry = mock.MagicMock()
         monkeypatch.setattr(exordos_hyper.rawstor, "Location", lambda uri: registry)
         created = driver.create_volume(volume)
         registry.create_account.assert_not_called()
@@ -221,11 +223,11 @@ class TestVolumeLifecycle:
                 "failure_domain": "rack",
             },
         )
-        target = MagicMock()
-        target.spec.return_value = SimpleNamespace(size=2 << 30)
-        factory = MagicMock(return_value=target)
+        target = mock.MagicMock()
+        target.spec.return_value = types.SimpleNamespace(size=2 << 30)
+        factory = mock.MagicMock(return_value=target)
         monkeypatch.setattr(exordos_hyper.rawstor, "Target", factory)
-        registry = MagicMock()
+        registry = mock.MagicMock()
         monkeypatch.setattr(exordos_hyper.rawstor, "Location", lambda uri: registry)
         created = driver.create_volume(volume)
         registry.create_account.assert_not_called()
@@ -258,11 +260,11 @@ class TestVolumeLifecycle:
             size=2,
             storage_location="mds://core:7776/",
         )
-        target = MagicMock()
+        target = mock.MagicMock()
         if physical_size is None:
             target.spec.side_effect = FileNotFoundError()
         else:
-            target.spec.return_value = SimpleNamespace(size=physical_size)
+            target.spec.return_value = types.SimpleNamespace(size=physical_size)
         monkeypatch.setattr(exordos_hyper.rawstor, "Target", lambda _: target)
         with pytest.raises(RuntimeError, match="Core agent"):
             driver.create_volume(volume)
@@ -643,13 +645,13 @@ class TestResizeVolume:
 )
 def test_vhost_dropin_rejects_service_injection(tmp_path, location):
     driver = _driver(tmp_path)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Invalid RawStor storage location"):
         driver._write_remote_location_drop_in(sys_uuid.uuid4(), location)
 
 
 def test_local_disk_machine_is_also_prepared_for_remote_hotplug(tmp_path):
     driver = _driver(tmp_path)
-    domain = MagicMock()
+    domain = mock.MagicMock()
     machine = pool_base.Machine(
         uuid=sys_uuid.uuid4(),
         project_id=sys_uuid.uuid4(),
@@ -671,7 +673,7 @@ def test_missing_vhost_template_does_not_block_object_cleanup(tmp_path, monkeypa
             args[0], 0, stdout="not-found\n"
         ),
     )
-    stop = MagicMock()
+    stop = mock.MagicMock()
     monkeypatch.setattr(subprocess, "check_call", stop)
     driver._stop_vhost(sys_uuid.uuid4())
     stop.assert_not_called()
@@ -718,7 +720,7 @@ def test_mixed_disk_observation_reads_each_libvirt_snapshot_once(
     for domain in driver._client.listAllDomains():
         if domain.UUIDString() != str(machine.uuid):
             continue
-        observed = MagicMock(wraps=domain)
+        observed = mock.MagicMock(wraps=domain)
         root = ET.fromstring(domain.XMLDesc())
         if domain.UUIDString() == str(machine.uuid):
             disk = ET.SubElement(
@@ -727,10 +729,10 @@ def test_mixed_disk_observation_reads_each_libvirt_snapshot_once(
             ET.SubElement(disk, "source", path=driver._socket_path(remote_uuid))
         observed.XMLDesc.return_value = ET.tostring(root, encoding="unicode")
         domains.append(observed)
-    storage_pool = MagicMock(
+    storage_pool = mock.MagicMock(
         wraps=driver._client.storagePoolLookupByName("default-pool")
     )
-    client = MagicMock(wraps=driver._client)
+    client = mock.MagicMock(wraps=driver._client)
     client.listAllDomains.return_value = domains
     client.storagePoolLookupByName.return_value = storage_pool
     monkeypatch.setattr(driver, "_client_instance", client)
@@ -739,7 +741,7 @@ def test_mixed_disk_observation_reads_each_libvirt_snapshot_once(
         "_read_remote_location",
         lambda uuid: "mds://core:7776/" if uuid == remote_uuid else None,
     )
-    target = MagicMock()
+    target = mock.MagicMock()
     target.spec.return_value.size = 1 << 30
     monkeypatch.setattr(exordos_hyper.rawstor, "Target", lambda uri: target)
 
@@ -785,17 +787,17 @@ def resize_environment(tmp_path, monkeypatch):
     )
     driver._write_remote_location_drop_in(volume.uuid, driver._rawstor_address(volume))
     size = {"bytes": 3 << 30}
-    target = MagicMock()
-    target.spec.side_effect = lambda: SimpleNamespace(
+    target = mock.MagicMock()
+    target.spec.side_effect = lambda: types.SimpleNamespace(
         size=size["bytes"], chunk_size=1 << 30
     )
     target.resize.side_effect = lambda value: size.update(bytes=value)
     monkeypatch.setattr(exordos_hyper.rawstor, "Target", lambda uri: target)
-    run = MagicMock(return_value=subprocess.CompletedProcess([], 0))
-    notify = MagicMock()
+    run = mock.MagicMock(return_value=subprocess.CompletedProcess([], 0))
+    notify = mock.MagicMock()
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_call", notify)
-    return SimpleNamespace(
+    return types.SimpleNamespace(
         driver=driver,
         volume=volume,
         target=target,
@@ -833,7 +835,7 @@ def test_resize_inactive_vhost_does_not_start_it(resize_environment):
 def test_resize_rejects_shrink_and_partial_chunks(resize_environment, size, chunk_size):
     env = resize_environment
     env.volume.size = size
-    env.target.spec.side_effect = lambda: SimpleNamespace(
+    env.target.spec.side_effect = lambda: types.SimpleNamespace(
         size=2 << 30, chunk_size=chunk_size
     )
     with pytest.raises(ValueError, match="whole chunks"):
@@ -857,7 +859,7 @@ def test_discovery_retries_notification_after_agent_restart(
     if discovery == "get":
         actual = restarted.get_volume(env.volume.uuid)
     else:
-        domain = SimpleNamespace(UUIDString=lambda: str(sys_uuid.uuid4()))
+        domain = types.SimpleNamespace(UUIDString=lambda: str(sys_uuid.uuid4()))
         monkeypatch.setattr(
             restarted,
             "_rawstor_attachments",
@@ -892,11 +894,11 @@ def test_resize_retries_when_systemd_state_is_unavailable(resize_environment):
 
 
 def test_concurrent_discovery_keeps_resized_volume(resize_environment, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
+    from concurrent import futures
+    import threading
 
     env = resize_environment
-    barrier = Barrier(2)
+    barrier = threading.Barrier(2)
 
     original_spec = env.target.spec.side_effect
 
@@ -905,13 +907,13 @@ def test_concurrent_discovery_keeps_resized_volume(resize_environment, monkeypat
         return original_spec()
 
     env.target.spec.side_effect = spec
-    domain = SimpleNamespace(UUIDString=lambda: str(sys_uuid.uuid4()))
+    domain = types.SimpleNamespace(UUIDString=lambda: str(sys_uuid.uuid4()))
     monkeypatch.setattr(
         env.driver,
         "_rawstor_attachments",
         lambda domains: {env.volume.uuid: (domain, 0)},
     )
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with futures.ThreadPoolExecutor(max_workers=2) as executor:
         results = list(
             executor.map(lambda _: env.driver._list_rawstor_volumes(()), range(2))
         )
@@ -929,7 +931,7 @@ def test_notification_failure_does_not_block_discovery(
         env.driver._write_remote_location_drop_in(
             identifier, env.driver._rawstor_address(env.volume)
         )
-    domain = SimpleNamespace(UUIDString=lambda: str(sys_uuid.uuid4()))
+    domain = types.SimpleNamespace(UUIDString=lambda: str(sys_uuid.uuid4()))
     monkeypatch.setattr(
         env.driver,
         "_rawstor_attachments",
@@ -974,11 +976,11 @@ def _power_domain(driver, monkeypatch, *, active, shared, volume_uuid=None):
         else ""
     )
     xml = f"<domain><name>legacy</name><metadata><marker>keep</marker></metadata>{memory}<devices>{disk}</devices></domain>"
-    domain = MagicMock()
+    domain = mock.MagicMock()
     domain.XMLDesc.return_value = xml
     domain.isActive.return_value = active
     domain.state.return_value = (exordos_hyper.libvirt.VIR_DOMAIN_SHUTOFF, 0)
-    client = MagicMock()
+    client = mock.MagicMock()
     client.lookupByUUIDString.return_value = domain
     client.defineXML.return_value = domain
     monkeypatch.setattr(driver, "_client_instance", client, raising=False)
@@ -1000,7 +1002,7 @@ def test_cold_start_prepares_legacy_memory_and_starts_backend_first(
     order = []
     monkeypatch.setattr(driver, "_start_vhost", lambda uuid: order.append(uuid))
     domain.create.side_effect = lambda: order.append("qemu")
-    driver.start_machine(SimpleNamespace(uuid=sys_uuid.uuid4()))
+    driver.start_machine(types.SimpleNamespace(uuid=sys_uuid.uuid4()))
     assert order == [volume_uuid, "qemu"]
     if not shared:
         root = ET.fromstring(client.defineXML.call_args.args[0])
@@ -1023,10 +1025,10 @@ def test_backend_start_failure_prevents_qemu_start(tmp_path, monkeypatch):
     monkeypatch.setattr(
         driver,
         "_start_vhost",
-        MagicMock(side_effect=RuntimeError("backend unavailable")),
+        mock.MagicMock(side_effect=RuntimeError("backend unavailable")),
     )
     with pytest.raises(RuntimeError, match="backend unavailable"):
-        driver.start_machine(SimpleNamespace(uuid=sys_uuid.uuid4()))
+        driver.start_machine(types.SimpleNamespace(uuid=sys_uuid.uuid4()))
     domain.create.assert_not_called()
 
 
@@ -1038,10 +1040,10 @@ def test_missing_backend_configuration_does_not_start_default_target(
         driver, monkeypatch, active=False, shared=True, volume_uuid=sys_uuid.uuid4()
     )
     monkeypatch.setattr(driver, "_read_remote_location", lambda uuid: None)
-    backend = MagicMock()
+    backend = mock.MagicMock()
     monkeypatch.setattr(driver, "_start_vhost", backend)
     with pytest.raises(RuntimeError, match="Missing RawStor backend configuration"):
-        driver.start_machine(SimpleNamespace(uuid=sys_uuid.uuid4()))
+        driver.start_machine(types.SimpleNamespace(uuid=sys_uuid.uuid4()))
     backend.assert_not_called()
     domain.create.assert_not_called()
 
@@ -1052,7 +1054,7 @@ def test_hotplug_upgrades_only_stopped_legacy_domains(
 ):
     driver = _driver(tmp_path)
     domain, client = _power_domain(driver, monkeypatch, active=active, shared=shared)
-    backend = MagicMock()
+    backend = mock.MagicMock()
     monkeypatch.setattr(driver, "_start_vhost", backend)
     volume = pool_base.MachineVolume(
         uuid=sys_uuid.uuid4(),
@@ -1089,7 +1091,7 @@ def test_paused_vm_restarts_backend_before_resume(tmp_path, monkeypatch):
     order = []
     monkeypatch.setattr(driver, "_start_vhost", lambda uuid: order.append(uuid))
     domain.resume.side_effect = lambda: order.append("resume")
-    driver.start_machine(SimpleNamespace(uuid=sys_uuid.uuid4()))
+    driver.start_machine(types.SimpleNamespace(uuid=sys_uuid.uuid4()))
     assert order == [volume_uuid, "resume"]
     client.defineXML.assert_not_called()
     domain.create.assert_not_called()
@@ -1103,9 +1105,9 @@ def test_start_ignores_unrelated_vhost_socket(tmp_path, monkeypatch):
     domain.XMLDesc.return_value = domain.XMLDesc.return_value.replace(
         "/run/rawstor/", "/run/other/"
     )
-    backend = MagicMock()
+    backend = mock.MagicMock()
     monkeypatch.setattr(driver, "_start_vhost", backend)
-    driver.start_machine(SimpleNamespace(uuid=sys_uuid.uuid4()))
+    driver.start_machine(types.SimpleNamespace(uuid=sys_uuid.uuid4()))
     backend.assert_not_called()
     domain.create.assert_called_once()
 
@@ -1117,7 +1119,7 @@ def test_detach_uses_live_flags_only_for_running_domains(tmp_path, monkeypatch, 
     domain, _ = _power_domain(
         driver, monkeypatch, active=active, shared=True, volume_uuid=volume_uuid
     )
-    stopped = MagicMock()
+    stopped = mock.MagicMock()
     monkeypatch.setattr(driver, "_stop_vhost", stopped)
     volume = pool_base.MachineVolume(
         uuid=volume_uuid,
@@ -1151,7 +1153,7 @@ def test_project_id_becomes_account_in_every_rawstor_uri(tmp_path, endpoint):
 
 def test_nil_project_cannot_silently_become_default_account(tmp_path, monkeypatch):
     driver = _driver(tmp_path)
-    registry = MagicMock()
+    registry = mock.MagicMock()
     monkeypatch.setattr(exordos_hyper.rawstor, "Location", registry)
     volume = pool_base.MachineVolume(
         project_id=sys_uuid.UUID(int=0), storage_location="mds://core:7776/"
@@ -1169,12 +1171,12 @@ def test_hypervisor_never_creates_accounts_or_objects(tmp_path, monkeypatch):
     volume = pool_base.MachineVolume(
         project_id=project, storage_location="mds://core:7776/", size=1
     )
-    registry = MagicMock()
+    registry = mock.MagicMock()
 
-    target = MagicMock()
-    target.spec.return_value = SimpleNamespace(size=1 << 30)
+    target = mock.MagicMock()
+    target.spec.return_value = types.SimpleNamespace(size=1 << 30)
     monkeypatch.setattr(exordos_hyper.rawstor, "Location", lambda uri: registry)
-    factory = MagicMock(return_value=target)
+    factory = mock.MagicMock(return_value=target)
     monkeypatch.setattr(exordos_hyper.rawstor, "Target", factory)
     driver.create_volume(volume)
     registry.create_account.assert_not_called()
@@ -1187,7 +1189,7 @@ def test_hypervisor_never_creates_accounts_or_objects(tmp_path, monkeypatch):
 
 
 def test_remote_client_selects_insecure_before_using_bindings(monkeypatch):
-    module = SimpleNamespace(initialize=MagicMock())
+    module = types.SimpleNamespace(initialize=mock.MagicMock())
     monkeypatch.setattr(exordos_hyper, "rawstor", module)
     assert exordos_hyper._rawstor_module() is module
     module.initialize.assert_called_once_with(insecure=True)

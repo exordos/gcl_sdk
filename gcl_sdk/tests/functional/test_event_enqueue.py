@@ -4,7 +4,6 @@
 import uuid
 
 import pytest
-
 from restalchemy.common import contexts
 
 from gcl_sdk.events import clients

@@ -19,8 +19,8 @@ import re
 import typing as tp
 import uuid as sys_uuid
 
+from cryptography import exceptions
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from gcl_iam import algorithms as iam_algorithms
 from restalchemy.dm import models as ra_models
@@ -240,10 +240,10 @@ class Certificate(
         )
         if remainder.strip():
             raise ValueError("certificate chain contains non-certificate data")
-        for child, issuer in zip(chain, chain[1:]):
+        for child, issuer in zip(chain, chain[1:], strict=False):
             try:
                 child.verify_directly_issued_by(issuer)
-            except InvalidSignature as exc:
+            except exceptions.InvalidSignature as exc:
                 raise ValueError("certificate chain has an invalid signature") from exc
         certificate = chain[0]
         encoding = serialization.Encoding.DER

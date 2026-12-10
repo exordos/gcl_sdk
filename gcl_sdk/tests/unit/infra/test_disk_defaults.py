@@ -14,7 +14,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from types import SimpleNamespace
+import types
 import uuid
 
 import pytest
@@ -34,7 +34,7 @@ from gcl_sdk.infra.dm import models
     ],
 )
 def test_generated_volumes_default_to_warm_ephemeral(spec):
-    node = SimpleNamespace(
+    node = types.SimpleNamespace(
         uuid=uuid.uuid4(), node_type=c.NodeType.VM, project_id=uuid.uuid4()
     )
     for volume in spec.volumes(node):
@@ -43,7 +43,7 @@ def test_generated_volumes_default_to_warm_ephemeral(spec):
 
 
 def test_explicit_persistent_warm_policy_is_preserved():
-    node = SimpleNamespace(
+    node = types.SimpleNamespace(
         uuid=uuid.uuid4(), node_type=c.NodeType.VM, project_id=uuid.uuid4()
     )
     spec = models.SetRootDiskSpec(

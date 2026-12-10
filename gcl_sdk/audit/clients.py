@@ -3,7 +3,7 @@
 #    Licensed under the Apache License, Version 2.0 (the "License"); you may
 #    not use this file except in compliance with the License.
 
-from typing import Any
+import typing
 from urllib import parse
 
 from bazooka import client as bzk_client
@@ -19,7 +19,7 @@ class HttpAuditClient:
         version: str,
         auth_token: str,
         timeout: int = 5,
-        http_client: Any = None,
+        http_client: typing.Any = None,
     ) -> None:
         if not auth_token:
             raise RuntimeError("Audit delivery requires auth_token")
@@ -40,7 +40,7 @@ class HttpAuditClient:
             "Content-Type": "application/json",
         }
 
-    def send_event(self, event: models.AuditEventBase) -> Any:
+    def send_event(self, event: models.AuditEventBase) -> typing.Any:
         body = event.dump_to_delivery_snapshot()
         return self._client.post(
             self._event_url(),
@@ -51,8 +51,8 @@ class HttpAuditClient:
     @classmethod
     def build_from_config(
         cls,
-        conf: Any = None,
-        **kwargs: Any,
+        conf: typing.Any = None,
+        **kwargs: typing.Any,
     ) -> "HttpAuditClient":
         delivery = opts.get_audit_delivery_config(conf)
         return cls(

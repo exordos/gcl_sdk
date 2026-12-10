@@ -14,7 +14,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from typing import Any
+import typing
 import uuid as sys_uuid
 
 from gcl_iam import exceptions as iam_exceptions
@@ -56,14 +56,14 @@ _DEFAULT_SENSITIVE_FIELDS = frozenset(
 
 
 def filter_sensitive_fields(
-    value: Any,
+    value: typing.Any,
     excluded_fields: frozenset[str] | set[str] = frozenset(),
     sensitive_fields: frozenset[str] | set[str] = _DEFAULT_SENSITIVE_FIELDS,
-) -> Any:
+) -> typing.Any:
     """Recursively remove configured sensitive keys and caller exclusions."""
     fields = sensitive_fields | excluded_fields
 
-    def filter_value(item: Any) -> Any:
+    def filter_value(item: typing.Any) -> typing.Any:
         if isinstance(item, dict):
             return {
                 key: filter_value(nested_item)
@@ -122,8 +122,8 @@ class AuditEventBase(
         read_only=True,
     )
 
-    def dump_to_delivery_snapshot(self) -> dict[str, Any]:
-        snapshot: dict[str, Any] = {}
+    def dump_to_delivery_snapshot(self) -> dict[str, typing.Any]:
+        snapshot: dict[str, typing.Any] = {}
         for field_name in constants.INGEST_FIELDS:
             prop = self.properties.properties[field_name]
             snapshot[field_name] = prop.get_property_type().to_simple_type(
@@ -144,7 +144,7 @@ class AuditDeliveryEvent(AuditEventBase, orm.SQLStorableMixin):
 
     def update(
         self,
-        session: Any = None,
+        session: typing.Any = None,
         force: bool = False,
     ) -> None:
         """Persist delivery state without mutating immutable event timestamps."""
@@ -158,7 +158,7 @@ class AuditLogSQLStorableMixin(orm.SQLStorableMixin):
     __audit_sensitive_fields__ = _DEFAULT_SENSITIVE_FIELDS
     __audit_excluded_fields__ = frozenset()
 
-    def insert(self, session: Any = None) -> None:
+    def insert(self, session: typing.Any = None) -> None:
         with self._get_engine().session_manager(session=session) as s:
             super().insert(session=s)
             self._write_audit_event(
@@ -169,7 +169,7 @@ class AuditLogSQLStorableMixin(orm.SQLStorableMixin):
 
     def update(
         self,
-        session: Any = None,
+        session: typing.Any = None,
         force: bool = False,
     ) -> None:
         if force or self.is_dirty():
@@ -181,7 +181,7 @@ class AuditLogSQLStorableMixin(orm.SQLStorableMixin):
                     session=s,
                 )
 
-    def delete(self, session: Any = None) -> None:
+    def delete(self, session: typing.Any = None) -> None:
         with self._get_engine().session_manager(session=session) as s:
             super().delete(session=s)
             self._write_audit_event(
@@ -190,7 +190,7 @@ class AuditLogSQLStorableMixin(orm.SQLStorableMixin):
                 session=s,
             )
 
-    def dump_to_audit_snapshot(self) -> dict[str, Any]:
+    def dump_to_audit_snapshot(self) -> dict[str, typing.Any]:
         sensitive_fields = self.__audit_sensitive_fields__
         excluded_fields = self.__audit_excluded_fields__
         skipped_fields = sensitive_fields | excluded_fields
@@ -232,9 +232,9 @@ class AuditLogSQLStorableMixin(orm.SQLStorableMixin):
         ):
             return None
 
-    def get_audit_actor(self) -> dict[str, Any]:
+    def get_audit_actor(self) -> dict[str, typing.Any]:
         user_uuid = self.get_audit_actor_user_uuid()
-        actor: dict[str, Any] = {"type": "user" if user_uuid else "system"}
+        actor: dict[str, typing.Any] = {"type": "user" if user_uuid else "system"}
         if user_uuid is not None:
             actor["user_uuid"] = str(user_uuid)
         try:
@@ -274,8 +274,8 @@ class AuditLogSQLStorableMixin(orm.SQLStorableMixin):
     def _write_audit_event(
         self,
         action: str,
-        snapshot: dict[str, Any] | None,
-        session: Any = None,
+        snapshot: dict[str, typing.Any] | None,
+        session: typing.Any = None,
     ) -> None:
         AuditDeliveryEvent(
             uuid=sys_uuid.uuid4(),
