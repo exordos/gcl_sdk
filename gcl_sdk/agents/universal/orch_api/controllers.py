@@ -19,6 +19,7 @@ from restalchemy.api import actions
 from restalchemy.api import constants as ra_c
 from restalchemy.api import field_permissions as field_p
 from restalchemy.api import resources
+from restalchemy.dm import filters as dm_filters
 
 from gcl_sdk.agents.universal import constants as c
 from gcl_sdk.agents.universal.api import controllers as sdk_controllers
@@ -43,6 +44,21 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         ),
     )
 
+    def filter(self, filters, order_by=None):
+        self._verify_encrypted_request()
+        request_node = self._request_node_uuid()
+        if request_node is not None:
+            filters = dict(filters or {})
+            filters["node"] = dm_filters.EQ(str(request_node))
+        return super().filter(filters=filters, order_by=order_by)
+
+    def get(self, uuid: sys_uuid.UUID, **kwargs):
+        if self._req.method == "GET":
+            self._verify_encrypted_request()
+        agent = super().get(uuid, **kwargs)
+        self._require_request_node(agent.node)
+        return agent
+
     def create(self, **kwargs):
         """Create the agent, always starting it ACTIVE.
 
@@ -51,6 +67,8 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         simply overridden here rather than rejected, so older clients that
         still send one don't break.
         """
+        if "node" in kwargs:
+            self._require_request_node(kwargs["node"])
         kwargs["status"] = c.AgentStatus.ACTIVE.value
         return super().create(**kwargs)
 
@@ -62,6 +80,8 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         so the server activates it here rather than trusting a client-
         supplied `status` value.
         """
+        if "node" in kwargs:
+            self._require_request_node(kwargs["node"])
         kwargs["status"] = c.AgentStatus.ACTIVE.value
         return super().update(uuid, **kwargs)
 
@@ -72,5 +92,7 @@ class UniversalAgentsController(sdk_controllers.BaseSdkResourceController):
         hash: str = "",
         version: str = "0",
     ):
+        self._verify_encrypted_request()
+        self._require_request_node(resource.node)
         payload = resource.get_payload(hash=hash, version=int(version))
         return payload.dump_to_simple_view()
