@@ -349,7 +349,7 @@ def test_restore_reads_changed_config_without_applying_it(node):
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
         mock.patch("rawstor.Location"),
-        mock.patch.object(module, "_write_if_changed") as write,
+        mock.patch.object(module.rawstor_cluster, "_write_if_changed") as write,
     ):
         model.restore_from_dp()
     write.assert_not_called()
