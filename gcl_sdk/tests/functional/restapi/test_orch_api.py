@@ -15,7 +15,7 @@
 #    under the License.
 from __future__ import annotations
 
-from urllib.parse import urljoin
+from urllib import parse
 import uuid as sys_uuid
 
 from oslo_config import cfg
@@ -55,7 +55,7 @@ class TestUAOrchApi:
         self,
         orch_api: test_utils.RestServiceTestCase,
     ):
-        url = urljoin(orch_api.base_url, "agents/")
+        url = parse.urljoin(orch_api.base_url, "agents/")
 
         response = requests.get(url)
 
@@ -76,7 +76,7 @@ class TestUAOrchApi:
 
         view = agent.dump_to_simple_view()
 
-        url = urljoin(orch_api.base_url, "agents/")
+        url = parse.urljoin(orch_api.base_url, "agents/")
 
         response = requests.post(url, json=view)
 
@@ -96,7 +96,7 @@ class TestUAOrchApi:
         )
         agent.insert()
 
-        url = urljoin(
+        url = parse.urljoin(
             orch_api.base_url,
             f"agents/{agent.uuid}/actions/get_payload?version=0&hash=",
         )
@@ -135,7 +135,7 @@ class TestUAOrchApi:
         resource.agent = agent.uuid
         resource.insert()
 
-        url = urljoin(
+        url = parse.urljoin(
             orch_api.base_url,
             f"agents/{agent.uuid}/actions/get_payload?version=0&hash=",
         )
@@ -182,7 +182,7 @@ class TestUAOrchApi:
         resource.agent = agent.uuid
         resource.insert()
 
-        url = urljoin(
+        url = parse.urljoin(
             orch_api.base_url,
             f"agents/{agent.uuid}/actions/get_payload?version=0&hash=",
         )
@@ -194,7 +194,7 @@ class TestUAOrchApi:
 
         current_hash = output["hash"]
 
-        url = urljoin(
+        url = parse.urljoin(
             orch_api.base_url,
             (f"agents/{agent.uuid}/actions/get_payload?version=0&hash={current_hash}"),
         )

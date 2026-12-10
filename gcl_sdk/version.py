@@ -14,9 +14,9 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from importlib.metadata import version
+from importlib import metadata
 
-version_info = version("gcl_sdk")
+version_info = metadata.version("gcl_sdk")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@
 
 import json
 import os
-from unittest.mock import patch
+from unittest import mock
 
 from gcl_sdk.agents.universal.storage import common as storage_common
 
@@ -47,7 +47,7 @@ def test_storage_singleton_get_instance_different(tmp_path):
 def test_storage_singleton_load_non_existent_file(tmp_path):
     meta_file = tmp_path / "non_existent.json"
 
-    with patch("os.path.exists", return_value=False):
+    with mock.patch("os.path.exists", return_value=False):
         storage = storage_common.JsonFileStorageSingleton.get_instance(meta_file)
         storage.load()
 
@@ -71,7 +71,7 @@ def test_storage_singleton_persist(tmp_path):
     meta_file = tmp_path / "test_persist.json"
     new_vals = {"key": "new_val"}
 
-    with patch("os.makedirs") as mock_makedirs:
+    with mock.patch("os.makedirs") as mock_makedirs:
         storage = storage_common.JsonFileStorageSingleton.get_instance(meta_file)
         storage.update(new_vals)
         storage.persist()
@@ -116,7 +116,7 @@ def _record_durability_calls(calls):
         calls.append(("replace", os.path.basename(dst)))
         real_replace(src, dst)
 
-    return patch("os.fsync", fsync), patch("os.replace", replace)
+    return mock.patch("os.fsync", fsync), mock.patch("os.replace", replace)
 
 
 def test_storage_persist_syncs_data_before_rename(tmp_path):

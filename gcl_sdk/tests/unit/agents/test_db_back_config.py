@@ -1,8 +1,8 @@
 #    Copyright 2026 Genesis Corporation.
 #    Licensed under the Apache License, Version 2.0 (the "License")
 
-from contextlib import ExitStack
-from pathlib import Path
+import contextlib
+import pathlib
 from unittest import mock
 
 from oslo_config import cfg
@@ -13,7 +13,7 @@ from gcl_sdk.agents.universal.cmd import universal_agent_db_back as cmd
 
 @pytest.mark.parametrize("period", [None, 0.0, 0.5, 10.0])
 def test_main_uses_configured_iteration_period(
-    tmp_path: Path, period: float | None
+    tmp_path: pathlib.Path, period: float | None
 ) -> None:
     conf = cfg.ConfigOpts()
     conf.register_cli_opts(cmd.core_agent_opts, cmd.DOMAIN)
@@ -23,7 +23,7 @@ def test_main_uses_configured_iteration_period(
     )
     conf(["--config-file", str(config_path)])
 
-    with ExitStack() as stack:
+    with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(cmd, "CONF", conf))
         stack.enter_context(mock.patch.object(cmd.config, "parse"))
         stack.enter_context(mock.patch.object(cmd.infra_log, "configure"))
@@ -50,7 +50,7 @@ def test_main_uses_configured_iteration_period(
     service.return_value.start.assert_called_once_with()
 
 
-def test_iteration_period_rejects_negative_value(tmp_path: Path) -> None:
+def test_iteration_period_rejects_negative_value(tmp_path: pathlib.Path) -> None:
     conf = cfg.ConfigOpts()
     conf.register_cli_opts(cmd.core_agent_opts, cmd.DOMAIN)
     config_path = tmp_path / "agent.conf"

@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from pathlib import Path
+import pathlib
 import threading
 
 from gcl_sdk.common import utils
@@ -31,7 +31,7 @@ class JsonFileStorageSingleton(dict):
     _lock = threading.Lock()
 
     def __init__(self, storage_path: str):
-        self._storage_path = Path(storage_path)
+        self._storage_path = pathlib.Path(storage_path)
         super().__init__()
         self.load()
 

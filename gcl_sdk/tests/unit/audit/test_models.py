@@ -1,11 +1,11 @@
 import datetime
-import uuid
-from types import SimpleNamespace
+import types
 from unittest import mock
+import uuid
 
-from gcl_iam.contexts import GenesisCoreAuthContext
+from gcl_iam import contexts
 import pytest
-from webob import Request
+import webob
 
 from gcl_sdk.audit import constants
 from gcl_sdk.audit.dm import models
@@ -97,9 +97,9 @@ def test_write_audit_event_preserves_custom_actor_and_user_uuid():
     ],
 )
 def test_audit_actor_uses_request_ip(headers, remote_addr, expected):
-    request = Request.blank("/", headers=headers)
+    request = webob.Request.blank("/", headers=headers)
     request.remote_addr = remote_addr
-    context = GenesisCoreAuthContext(request)
+    context = contexts.GenesisCoreAuthContext(request)
     actor_uuid = uuid.uuid4()
     model = models.AuditLogSQLStorableMixin()
     with (
@@ -123,7 +123,7 @@ def test_audit_actor_without_context_is_system():
 
 def test_audit_actor_without_ip_or_user_is_system():
     model = models.AuditLogSQLStorableMixin()
-    context = SimpleNamespace(get_user_ip=lambda: None)
+    context = types.SimpleNamespace(get_user_ip=lambda: None)
     with mock.patch.object(models.contexts, "get_context", return_value=context):
         assert model.get_audit_actor() == {"type": "system"}
 
@@ -131,7 +131,7 @@ def test_audit_actor_without_ip_or_user_is_system():
 def test_actor_contains_only_identity_and_ip():
     actor_uuid = uuid.uuid4()
     token_uuid = uuid.uuid4()
-    request = Request.blank(
+    request = webob.Request.blank(
         "/nodes?secret=hidden",
         headers={
             "User-Agent": "sdk-client",
@@ -141,13 +141,13 @@ def test_actor_contains_only_identity_and_ip():
             "Cookie": "session=secret",
         },
     )
-    context = GenesisCoreAuthContext(request)
-    iam_context = SimpleNamespace(
+    context = contexts.GenesisCoreAuthContext(request)
+    iam_context = types.SimpleNamespace(
         introspection_info=lambda: {
             "user_info": {"type": "service"},
             "otp_verified": False,
         },
-        token_info=SimpleNamespace(
+        token_info=types.SimpleNamespace(
             token_info={"jti": str(token_uuid)},
             uuid=token_uuid,
             token_type="auth",
@@ -168,7 +168,7 @@ def test_actor_contains_only_identity_and_ip():
 
 
 def test_actor_for_request_without_iam_session_is_anonymous():
-    context = GenesisCoreAuthContext(Request.blank("/"))
+    context = contexts.GenesisCoreAuthContext(webob.Request.blank("/"))
     model = models.AuditLogSQLStorableMixin()
     with mock.patch.object(models.contexts, "get_context", return_value=context):
         assert model.get_audit_actor() == {

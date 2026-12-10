@@ -148,7 +148,8 @@ class StatusAPI:
     def node_verifiers(self) -> NodeVerifiersClient:
         return self._node_verifiers_client
 
-    @functools.lru_cache
+    # The bounded cache reuses the client for a resource kind.
+    @functools.lru_cache  # noqa: B019
     def resources(self, kind: str) -> ResourcesClient:
         return ResourcesClient(
             self._base_url, kind, self._http_client, encryptor=self._encryptor

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest import mock
 import uuid as sys_uuid
 
 from gcl_sdk.agents.universal.dm import models
-from gcl_sdk.agents.universal.services.agent import UniversalAgentService
+from gcl_sdk.agents.universal.services import agent as services_agent
 
 KIND = "test_kind"
 CAPABILITY = "test_capability"
@@ -29,7 +29,7 @@ def _make_service(
     facts_drivers=None,
     orch_client=None,
     payload_path=None,
-) -> UniversalAgentService:
+) -> services_agent.UniversalAgentService:
     """Build a real service instance with mocked I/O dependencies.
 
     The service methods under test (``_cap_driver_iteration``,
@@ -38,9 +38,9 @@ def _make_service(
     exactly as in production; only the orchestrator client and the
     drivers are mocks.
     """
-    return UniversalAgentService(
+    return services_agent.UniversalAgentService(
         agent_uuid=sys_uuid.uuid4(),
-        orch_client=orch_client or MagicMock(),
+        orch_client=orch_client or mock.MagicMock(),
         caps_drivers=caps_drivers or [],
         facts_drivers=facts_drivers or [],
         payload_path=payload_path,
@@ -51,13 +51,13 @@ def _make_service(
 class TestActualizeCapability:
     def test_creates_new_resources(self):
         target_resource = _make_resource()
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = []
 
-        service = MagicMock()
+        service = mock.MagicMock()
         service._create_resource.return_value = target_resource
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, [target_resource]
         )
 
@@ -67,12 +67,12 @@ class TestActualizeCapability:
 
     def test_deletes_removed_resources(self):
         actual_resource = _make_resource()
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = [actual_resource]
 
-        service = MagicMock()
+        service = mock.MagicMock()
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, []
         )
 
@@ -89,12 +89,12 @@ class TestActualizeCapability:
             value, KIND, target_fields=frozenset(value.keys())
         )
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = [actual]
 
-        service = MagicMock()
+        service = mock.MagicMock()
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, [target]
         )
 
@@ -116,13 +116,13 @@ class TestActualizeCapability:
             target_fields=frozenset({"uuid", "name"}),
         )
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = [target]
 
-        service = MagicMock()
+        service = mock.MagicMock()
         service._update_resource.return_value = updated
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, [updated]
         )
 
@@ -131,13 +131,13 @@ class TestActualizeCapability:
 
     def test_create_exception_does_not_propagate(self):
         target_resource = _make_resource()
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = []
 
-        service = MagicMock()
+        service = mock.MagicMock()
         service._create_resource.side_effect = Exception("create failed")
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, [target_resource]
         )
 
@@ -145,13 +145,13 @@ class TestActualizeCapability:
 
     def test_delete_exception_adds_resource_back(self):
         actual_resource = _make_resource()
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = [actual_resource]
 
-        service = MagicMock()
+        service = mock.MagicMock()
         service._delete_resource.side_effect = Exception("delete failed")
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, []
         )
 
@@ -170,25 +170,25 @@ class TestActualizeCapability:
             target_fields=frozenset({"uuid", "name"}),
         )
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = [target]
 
-        service = MagicMock()
+        service = mock.MagicMock()
         service._update_resource.side_effect = Exception("update failed")
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, [updated]
         )
 
         assert result == []
 
     def test_empty_lists_returns_empty_list(self):
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = []
 
-        service = MagicMock()
+        service = mock.MagicMock()
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service, driver, CAPABILITY, []
         )
 
@@ -223,18 +223,18 @@ class TestActualizeCapability:
             target_fields=frozenset({"uuid", "name"}),
         )
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.list.return_value = [
             removed_resource,
             unchanged_actual,
             changed_target,
         ]
 
-        service = MagicMock()
+        service = mock.MagicMock()
         service._create_resource.return_value = new_resource
         service._update_resource.return_value = changed_updated
 
-        result = UniversalAgentService._actualize_capability(
+        result = services_agent.UniversalAgentService._actualize_capability(
             service,
             driver,
             CAPABILITY,
@@ -272,7 +272,7 @@ class TestReadFailureProtection:
 
         collected_payload = models.Payload.empty()
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [KIND]
         driver.list.side_effect = RuntimeError("simulated DB outage")
 
@@ -294,7 +294,7 @@ class TestReadFailureProtection:
 
         collected_payload = models.Payload.empty()
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [KIND]
         driver.list.return_value = [resource]
 
@@ -314,11 +314,11 @@ class TestReadFailureProtection:
         payload.add_facts_resources(resources)
         payload.calculate_hash()
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [KIND]
         driver.list.side_effect = RuntimeError("simulated DB outage")
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         orch.agents_get_payload.return_value = payload
 
         agent = _make_service(caps_drivers=[driver], orch_client=orch)
@@ -339,11 +339,11 @@ class TestReadFailureProtection:
         payload.add_facts_resources(resources)
         payload.calculate_hash()
 
-        fact_driver = MagicMock()
+        fact_driver = mock.MagicMock()
         fact_driver.get_facts.return_value = [KIND]
         fact_driver.list.side_effect = RuntimeError("simulated DB outage")
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         orch.agents_get_payload.return_value = payload
 
         agent = _make_service(facts_drivers=[fact_driver], orch_client=orch)
@@ -373,11 +373,11 @@ class TestReadFailureProtection:
         payload.add_facts_resources(resources)
         payload.calculate_hash()
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [KIND]
         driver.list.side_effect = RuntimeError("simulated DB outage")
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         orch.agents_get_payload.return_value = payload
 
         agent = _make_service(
@@ -399,13 +399,13 @@ class TestReadFailureProtection:
         payload.add_facts_resources(resources)
         payload.calculate_hash()
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [KIND]
         # Successful read returning the very same resources: no reconciliation
         # work, but the category is processed and the snapshot is saved.
         driver.list.return_value = resources
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         orch.agents_get_payload.return_value = payload
 
         agent = _make_service(
@@ -434,10 +434,10 @@ class TestReadFailureProtection:
         # What ``UniversalAgent.get_payload`` returns on a hash match
         unchanged = models.Payload(hash=last_payload.hash, version=last_payload.version)
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [KIND]
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         orch.agents_get_payload.return_value = unchanged
 
         agent = _make_service(
@@ -460,11 +460,11 @@ class TestReadFailureProtection:
         payload.add_facts_resources(resources)
         payload.calculate_hash()
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [KIND, CAPABILITY]
         driver.list.return_value = resources
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         orch.agents_get_payload.return_value = payload
 
         agent = _make_service(
@@ -483,7 +483,7 @@ class TestReadFailureProtection:
         target_facts = {}
         actual_facts = {KIND: {"resources": [resource_dict]}}
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         agent = _make_service(orch_client=orch)
 
         agent._actualize_facts(target_facts, actual_facts, processed_capabilities=set())
@@ -500,7 +500,7 @@ class TestReadFailureProtection:
         target_facts = {}
         actual_facts = {KIND: {"resources": [resource_dict]}}
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         agent = _make_service(orch_client=orch)
 
         agent._actualize_facts(
@@ -517,7 +517,7 @@ class TestReadFailureProtection:
         target_facts = {KIND: {"resources": [resource_dict]}}
         actual_facts = {}
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         agent = _make_service(orch_client=orch)
 
         agent._actualize_facts(target_facts, actual_facts, processed_capabilities=set())
@@ -532,7 +532,7 @@ class TestReadFailureProtection:
         target_facts = {KIND: {"resources": [target_resource.dump_to_simple_view()]}}
         actual_facts = {KIND: {"resources": [actual_resource.dump_to_simple_view()]}}
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         agent = _make_service(orch_client=orch)
 
         agent._actualize_facts(target_facts, actual_facts, processed_capabilities=set())
@@ -555,7 +555,7 @@ class TestReadFailureProtection:
         payload.add_facts_resources(fail_resources)
         payload.calculate_hash()
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [ok_kind, fail_kind]
         driver.dependent_capabilities.return_value = False
 
@@ -566,7 +566,7 @@ class TestReadFailureProtection:
 
         driver.list.side_effect = list_side_effect
 
-        orch = MagicMock()
+        orch = mock.MagicMock()
         orch.agents_get_payload.return_value = payload
 
         agent = _make_service(caps_drivers=[driver], orch_client=orch)
@@ -585,7 +585,7 @@ class TestReadFailureProtection:
         payload.add_caps_resources(ok_resources)
         payload.capabilities[fail_kind] = {"resources": []}
 
-        driver = MagicMock()
+        driver = mock.MagicMock()
         driver.get_capabilities.return_value = [ok_kind, fail_kind]
         driver.dependent_capabilities.return_value = True
         driver.list.side_effect = [

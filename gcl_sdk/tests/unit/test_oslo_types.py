@@ -19,15 +19,12 @@ import uuid
 
 from oslo_config import cfg
 
-from gcl_sdk.common.oslo.types import ObjectOpt
-from gcl_sdk.common.oslo.types import ObjectType
-from gcl_sdk.common.oslo.types import UuidOpt
-from gcl_sdk.common.oslo.types import UuidType
+from gcl_sdk.common.oslo import types
 
 
 class TestUuidType(unittest.TestCase):
     def setUp(self):
-        self.t = UuidType()
+        self.t = types.UuidType()
 
     def test_accepts_none(self):
         self.assertIsNone(self.t(None))
@@ -54,20 +51,20 @@ class TestUuidType(unittest.TestCase):
 class TestUuidOpt(unittest.TestCase):
     def test_cli_parsing_valid_uuid(self):
         conf = cfg.ConfigOpts()
-        conf.register_cli_opt(UuidOpt("my_uuid"))
+        conf.register_cli_opt(types.UuidOpt("my_uuid"))
         u = uuid.uuid4()
         conf(["--my_uuid", str(u)])
         self.assertEqual(conf.my_uuid, u)
 
     def test_default_none_allowed(self):
         conf = cfg.ConfigOpts()
-        conf.register_opt(UuidOpt("opt", default=None))
+        conf.register_opt(types.UuidOpt("opt", default=None))
         conf([])
         self.assertIsNone(conf.opt)
 
     def test_cli_parsing_invalid_uuid_errors(self):
         conf = cfg.ConfigOpts()
-        conf.register_cli_opt(UuidOpt("bad"))
+        conf.register_cli_opt(types.UuidOpt("bad"))
         # oslo.config may raise ValueError or SystemExit
         # depending on parsing path
         with self.assertRaises((ValueError, SystemExit)):
@@ -76,17 +73,17 @@ class TestUuidOpt(unittest.TestCase):
 
 class TestObjectType(unittest.TestCase):
     def setUp(self):
-        self.t = ObjectType()
+        self.t = types.ObjectType()
 
     def test_accepts_none(self):
         self.assertIsNone(self.t(None))
 
     def test_accepts_class_instance(self):
-        self.assertIs(self.t(ObjectType), ObjectType)
+        self.assertIs(self.t(types.ObjectType), types.ObjectType)
 
     def test_parses_valid_string(self):
         cls = self.t("gcl_sdk.common.oslo.types:ObjectType")
-        self.assertIs(cls, ObjectType)
+        self.assertIs(cls, types.ObjectType)
 
     def test_invalid_format_raises(self):
         with self.assertRaises(ValueError):
@@ -104,23 +101,23 @@ class TestObjectType(unittest.TestCase):
 class TestObjectOpt(unittest.TestCase):
     def test_cli_parsing_valid_object(self):
         conf = cfg.ConfigOpts()
-        conf.register_cli_opt(ObjectOpt("klass"))
+        conf.register_cli_opt(types.ObjectOpt("klass"))
         conf(
             [
                 "--klass",
                 "gcl_sdk.common.oslo.types:ObjectType",
             ]
         )
-        self.assertIs(conf.klass, ObjectType)
+        self.assertIs(conf.klass, types.ObjectType)
 
     def test_default_none_allowed(self):
         conf = cfg.ConfigOpts()
-        conf.register_opt(ObjectOpt("obj", default=None))
+        conf.register_opt(types.ObjectOpt("obj", default=None))
         conf([])
         self.assertIsNone(conf.obj)
 
     def test_cli_parsing_invalid_object_errors(self):
         conf = cfg.ConfigOpts()
-        conf.register_cli_opt(ObjectOpt("bad"))
+        conf.register_cli_opt(types.ObjectOpt("bad"))
         with self.assertRaises((ValueError, SystemExit)):
             conf(["--bad", "gcl_sdk.common.oslo.types.ObjectType"])  # invalid format

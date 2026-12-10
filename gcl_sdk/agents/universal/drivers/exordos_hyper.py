@@ -22,8 +22,7 @@ import shutil
 import subprocess
 import time
 import typing as tp
-from urllib.parse import urlsplit
-from urllib.parse import urlunsplit
+from urllib import parse
 import uuid as sys_uuid
 from xml.dom import minidom
 from xml.etree import ElementTree as ET
@@ -93,12 +92,12 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         account = sys_uuid.UUID(str(volume.project_id))
         if account.int == 0:
             raise ValueError("RawStor requires a non-nil project_id as account")
-        uri = urlsplit(volume.storage_location)
+        uri = parse.urlsplit(volume.storage_location)
         endpoint = uri.netloc.rsplit("@", 1)[-1]
-        return urlunsplit(uri._replace(netloc=f"{account}@{endpoint}"))
+        return parse.urlunsplit(uri._replace(netloc=f"{account}@{endpoint}"))
 
     def _project_from_location(self, address: str) -> sys_uuid.UUID:
-        account = urlsplit(address).username or _rawstor_module().DEFAULT_ACCOUNT
+        account = parse.urlsplit(address).username or _rawstor_module().DEFAULT_ACCOUNT
         return sys_uuid.UUID(account)
 
     def _target_uri(self, volume_uuid: sys_uuid.UUID, address: str) -> str:

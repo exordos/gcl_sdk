@@ -15,8 +15,8 @@
 #    under the License.
 """Shared rawstor admission budget, in bytes (pool figures are not additive)."""
 
-from pathlib import Path
-from urllib.parse import urlparse
+import pathlib
+from urllib import parse
 
 from gcl_sdk.agents.universal.drivers import rawstor_specs
 
@@ -27,7 +27,7 @@ DOMAIN_DEPTH = {"dc": 1, "row": 2, "rack": 3, "server": 4}
 
 def validate_ost_configuration(location, bind_address):
     """Validate service arguments and paths the agent prepares itself."""
-    uri = urlparse(location)
+    uri = parse.urlparse(location)
     if (
         not uri.scheme
         or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in location)
@@ -48,8 +48,10 @@ def validate_ost_configuration(location, bind_address):
             raise ValueError(
                 "OST backing store must be an absolute file:/// directory URI"
             )
-        directory = Path(uri.path)
-        if not any(directory.parent == Path(root) for root in OST_BACKING_ROOTS):
+        directory = pathlib.Path(uri.path)
+        if not any(
+            directory.parent == pathlib.Path(root) for root in OST_BACKING_ROOTS
+        ):
             raise ValueError(
                 "OST backing must be a dedicated directory below an approved storage root"
             )
@@ -64,7 +66,7 @@ def validate_ost_configuration(location, bind_address):
 
 def validate_bind_address(bind_address):
     try:
-        bind = urlparse("ost://" + bind_address)
+        bind = parse.urlparse("ost://" + bind_address)
         if (
             not bind.hostname
             or not bind.port

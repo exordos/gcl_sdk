@@ -3,7 +3,7 @@
 #    Licensed under the Apache License, Version 2.0 (the "License"); you may
 #    not use this file except in compliance with the License.
 
-from typing import Any
+import typing
 
 from oslo_config import cfg
 
@@ -12,7 +12,7 @@ from gcl_sdk.audit import constants
 CONF = cfg.CONF
 
 
-def register_audit_delivery_opts(conf: Any = None) -> None:
+def register_audit_delivery_opts(conf: typing.Any = None) -> None:
     conf = conf or CONF
 
     opts = [
@@ -55,6 +55,6 @@ def register_audit_delivery_opts(conf: Any = None) -> None:
     conf.register_cli_opts(opts, constants.DOMAIN)
 
 
-def get_audit_delivery_config(conf: Any = None) -> Any:
+def get_audit_delivery_config(conf: typing.Any = None) -> typing.Any:
     conf = conf or CONF
     return conf[constants.DOMAIN]

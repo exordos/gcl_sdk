@@ -15,8 +15,7 @@
 #    under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-from unittest.mock import patch
+from unittest import mock
 import uuid as sys_uuid
 
 from bazooka import exceptions as bazooka_exc
@@ -74,11 +73,11 @@ def _make_resource(
 
 
 def _make_client(
-    tf_storage: MagicMock | None = None,
+    tf_storage: mock.MagicMock | None = None,
     model_specs: list[core_back.SecretModelSpec] | None = None,
     project_id: sys_uuid.UUID | None = None,
 ) -> core_back.GCSecretRestApiBackendClient:
-    http_client = MagicMock()
+    http_client = mock.MagicMock()
     return core_back.GCSecretRestApiBackendClient(
         http_client=http_client,
         model_specs=model_specs or _MODEL_SPECS,
@@ -114,7 +113,7 @@ class TestGCSecretRestApiBackendClientInit:
         assert client._spec_map[CLIENT_KIND] == _CLIENT_SPEC
 
     def test_custom_model_specs(self):
-        http_client = MagicMock()
+        http_client = mock.MagicMock()
         spec = core_back.SecretModelSpec(
             kind="custom_kind",
             collection="/v1/custom/",
@@ -140,22 +139,22 @@ class TestGCSecretRestApiBackendClientGetFilters:
         }
 
     def test_returns_empty_when_kind_not_in_storage(self):
-        tf_storage = MagicMock()
+        tf_storage = mock.MagicMock()
         tf_storage.storage.return_value = {}
         client = _make_client(tf_storage=tf_storage)
         assert client._get_filters(USER_KIND) == {}
 
     def test_returns_empty_when_kind_has_no_entries(self):
-        tf_storage = MagicMock()
+        tf_storage = mock.MagicMock()
         tf_storage.storage.return_value = {USER_KIND: {}}
         client = _make_client(tf_storage=tf_storage)
         assert client._get_filters(USER_KIND) == {}
 
     def test_returns_uuid_filter_from_storage(self):
         uuid1, uuid2 = sys_uuid.uuid4(), sys_uuid.uuid4()
-        tf_storage = MagicMock()
+        tf_storage = mock.MagicMock()
         tf_storage.storage.return_value = {
-            USER_KIND: {uuid1: MagicMock(), uuid2: MagicMock()}
+            USER_KIND: {uuid1: mock.MagicMock(), uuid2: mock.MagicMock()}
         }
         client = _make_client(tf_storage=tf_storage)
         filters = client._get_filters(USER_KIND)
@@ -166,8 +165,8 @@ class TestGCSecretRestApiBackendClientGetFilters:
 
     def test_spec_filters_take_precedence_over_tf_storage(self):
         uuid1 = sys_uuid.uuid4()
-        tf_storage = MagicMock()
-        tf_storage.storage.return_value = {CLIENT_KIND: {uuid1: MagicMock()}}
+        tf_storage = mock.MagicMock()
+        tf_storage.storage.return_value = {CLIENT_KIND: {uuid1: mock.MagicMock()}}
         client = _make_client(
             tf_storage=tf_storage,
             model_specs=[_CLIENT_SPEC_WITH_FILTER],
@@ -185,7 +184,7 @@ class TestGCSecretRestApiBackendClientEnrichResources:
         client = _make_client()
         users = [{"uuid": str(uuid), "name": "alice"}]
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
             enriched = client._enrich_resources(USER_KIND, users)
 
@@ -200,7 +199,7 @@ class TestGCSecretRestApiBackendClientEnrichResources:
         client = _make_client()
         clients = [{"uuid": str(uuid), "name": "my-client"}]
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
             enriched = client._enrich_resources(CLIENT_KIND, clients)
 
@@ -211,7 +210,7 @@ class TestGCSecretRestApiBackendClientEnrichResources:
         client = _make_client()
         users = [{"uuid": str(uuid), "name": "ghost"}]
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = []
             enriched = client._enrich_resources(USER_KIND, users)
 
@@ -234,7 +233,7 @@ class TestGCSecretRestApiBackendClientGet:
         client = _make_client()
         client._client.get.return_value = {"uuid": str(uuid), "name": "alice"}
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
             result = client.get(res)
 
@@ -254,7 +253,7 @@ class TestGCSecretRestApiBackendClientGet:
         client = _make_client()
         client._client.get.return_value = {"uuid": str(uuid), "name": "my-client"}
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
             result = client.get(res)
 
@@ -267,7 +266,7 @@ class TestGCSecretRestApiBackendClientGet:
         res = _make_resource(uuid=uuid)
 
         client = _make_client()
-        client._client.get.side_effect = bazooka_exc.NotFoundError(MagicMock())
+        client._client.get.side_effect = bazooka_exc.NotFoundError(mock.MagicMock())
 
         with pytest.raises(client_exc.ResourceNotFound):
             client.get(res)
@@ -279,7 +278,7 @@ class TestGCSecretRestApiBackendClientGet:
         client = _make_client()
         client._client.get.return_value = {"uuid": str(uuid), "name": "alice"}
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = []
             result = client.get(res)
 
@@ -295,7 +294,7 @@ class TestGCSecretRestApiBackendClientGet:
         client = _make_client()
         client._client.get.return_value = {"uuid": str(uuid), "name": "my-client"}
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = []
             result = client.get(res)
 
@@ -450,7 +449,7 @@ class TestGCSecretRestApiBackendClientUpdate:
             "status": "ACTIVE",
         }
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
             result = client.update(res)
 
@@ -478,11 +477,11 @@ class TestGCSecretRestApiBackendClientUpdate:
 
         client = _make_client()
         client._client.get.return_value = {"uuid": str(uuid), "name": "dave"}
-        client._client.update.side_effect = bazooka_exc.NotFoundError(MagicMock())
+        client._client.update.side_effect = bazooka_exc.NotFoundError(mock.MagicMock())
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
-            with pytest.raises(Exception):
+            with pytest.raises(client_exc.ResourceNotFound):
                 client.update(res)
 
         assert res.value == value_before
@@ -501,7 +500,7 @@ class TestGCSecretRestApiBackendClientUpdate:
         client._client.get.return_value = {"uuid": str(uuid), "name": "eve"}
         client._client.update.return_value = {"uuid": str(uuid), "name": "eve"}
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = []
             result = client.update(res)
 
@@ -518,9 +517,9 @@ class TestGCSecretRestApiBackendClientList:
     def test_list_returns_enriched_resources_when_filters_present(self):
         uuid1, uuid2 = sys_uuid.uuid4(), sys_uuid.uuid4()
 
-        tf_storage = MagicMock()
+        tf_storage = mock.MagicMock()
         tf_storage.storage.return_value = {
-            USER_KIND: {uuid1: MagicMock(), uuid2: MagicMock()}
+            USER_KIND: {uuid1: mock.MagicMock(), uuid2: mock.MagicMock()}
         }
 
         db_res1 = _make_db_resource(uuid1, "pass1")
@@ -532,7 +531,7 @@ class TestGCSecretRestApiBackendClientList:
             {"uuid": str(uuid2), "name": "bob"},
         ]
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res1, db_res2]
             result = client.list(USER_KIND)
 
@@ -544,13 +543,13 @@ class TestGCSecretRestApiBackendClientList:
         uuid = sys_uuid.uuid4()
         db_res = _make_db_resource(uuid, "p")
 
-        tf_storage = MagicMock()
-        tf_storage.storage.return_value = {USER_KIND: {uuid: MagicMock()}}
+        tf_storage = mock.MagicMock()
+        tf_storage.storage.return_value = {USER_KIND: {uuid: mock.MagicMock()}}
 
         client = _make_client(tf_storage=tf_storage)
         client._client.filter.return_value = [{"uuid": str(uuid), "name": "eve"}]
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
             client.list(USER_KIND)
 
@@ -568,7 +567,7 @@ class TestGCSecretRestApiBackendClientList:
         client = _make_client(model_specs=[_CLIENT_SPEC_WITH_FILTER])
         client._client.filter.return_value = [{"uuid": str(uuid), "name": "frank"}]
 
-        with patch(_CORE_MODELS) as mr:
+        with mock.patch(_CORE_MODELS) as mr:
             mr.objects.get_all.return_value = [db_res]
             client.list(CLIENT_KIND)
 
@@ -584,10 +583,14 @@ class TestUserCapabilityDriverWrapper:
         from gcl_sdk.agents.universal.drivers import core as drv_core
 
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
+            ),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             driver = drv_core.UserCapabilityDriver(
                 username="admin",
@@ -602,10 +605,14 @@ class TestUserCapabilityDriverWrapper:
         from gcl_sdk.agents.universal.drivers import core as drv_core
 
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
+            ),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             driver = drv_core.UserCapabilityDriver(
                 username="admin",
@@ -630,10 +637,14 @@ class TestSecretCapabilityDriver:
         from gcl_sdk.agents.universal.drivers import core as drv_core
 
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
+            ),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             driver = drv_core.SecretCapabilityDriver(
                 username="admin",
@@ -651,10 +662,14 @@ class TestSecretCapabilityDriver:
         from gcl_sdk.agents.universal.drivers import core as drv_core
 
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
+            ),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             with pytest.raises(ValueError, match="Invalid model spec"):
                 drv_core.SecretCapabilityDriver(
@@ -669,10 +684,14 @@ class TestSecretCapabilityDriver:
         from gcl_sdk.agents.universal.drivers import core as drv_core
 
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
+            ),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             driver = drv_core.SecretCapabilityDriver(
                 username="admin",
@@ -697,10 +716,14 @@ class TestSecretCapabilityDriver:
         from gcl_sdk.agents.universal.drivers import core as drv_core
 
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"),
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
+            ),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             with pytest.raises(ValueError, match="Invalid filter spec"):
                 drv_core.SecretCapabilityDriver(
@@ -721,12 +744,14 @@ class TestSecretCapabilityDriver:
 
         pid = sys_uuid.uuid4()
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch(
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
                 "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
             ) as mock_auth,
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             drv_core.SecretCapabilityDriver(
                 username="admin",
@@ -745,12 +770,14 @@ class TestSecretCapabilityDriver:
         from gcl_sdk.agents.universal.drivers import core as drv_core
 
         with (
-            patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
-            patch(
+            mock.patch("gcl_sdk.agents.universal.drivers.core.bazooka.Client"),
+            mock.patch(
                 "gcl_sdk.agents.universal.drivers.core.base.CoreIamAuthenticator"
             ) as mock_auth,
-            patch("gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"),
-            patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
+            mock.patch(
+                "gcl_sdk.agents.universal.drivers.core.base.CollectionBaseClient"
+            ),
+            mock.patch("gcl_sdk.agents.universal.storage.fs.TargetFieldsFileStorage"),
         ):
             drv_core.SecretCapabilityDriver(
                 username="admin",

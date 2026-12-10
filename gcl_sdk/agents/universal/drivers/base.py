@@ -69,6 +69,7 @@ class AbstractCapabilityDriver(abc.ABC):
             start -> [start_capability -> list -> [create | update | delete]* -> \
                 finalize_capability]* -> finalize
         """
+        return None
 
     def finalize_capability(self, capability: str) -> None:
         """Perform `capability` finalization.
@@ -81,6 +82,7 @@ class AbstractCapabilityDriver(abc.ABC):
             start -> [start_capability -> list -> [create | update | delete]* -> \
                 finalize_capability]* -> finalize
         """
+        return None
 
     def start(self) -> None:
         """Perform some initialization before starting any operations.
@@ -91,6 +93,7 @@ class AbstractCapabilityDriver(abc.ABC):
             start -> [start_capability -> list -> [create | update | delete]* -> \
                 finalize_capability]* -> finalize
         """
+        return None
 
     def finalize(self) -> None:
         """Perform some finalization after finishing all operations.
@@ -101,6 +104,7 @@ class AbstractCapabilityDriver(abc.ABC):
             start -> [start_capability -> list -> [create | update | delete]* -> \
                 finalize_capability]* -> finalize
         """
+        return None
 
     def dependent_capabilities(self) -> bool:
         """Whether the capabilities of this driver depend on each other.

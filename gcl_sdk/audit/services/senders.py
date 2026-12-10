@@ -4,7 +4,7 @@
 #    not use this file except in compliance with the License.
 
 import logging
-from typing import Any
+import typing
 
 from bazooka import exceptions as bzk_exceptions
 from gcl_looper.services import basic
@@ -19,9 +19,9 @@ LOG = logging.getLogger(__name__)
 class AuditSenderService(basic.BasicService):
     def __init__(
         self,
-        audit_client: Any,
+        audit_client: typing.Any,
         batch_size: int = 100,
-        **kwargs: Any,
+        **kwargs: typing.Any,
     ) -> None:
         super().__init__(**kwargs)
         self._audit_client = audit_client
@@ -60,9 +60,9 @@ class AuditSenderService(basic.BasicService):
     @classmethod
     def build_from_config(
         cls,
-        conf: Any = None,
-        client_cls: Any = None,
-        **kwargs: Any,
+        conf: typing.Any = None,
+        client_cls: typing.Any = None,
+        **kwargs: typing.Any,
     ) -> "AuditSenderService":
         client_cls = client_cls or clients.HttpAuditClient
         delivery = opts.get_audit_delivery_config(conf)

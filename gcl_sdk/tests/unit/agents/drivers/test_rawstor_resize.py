@@ -16,7 +16,7 @@
 
 import json
 import os
-from pathlib import Path
+import pathlib
 import shutil
 import signal
 import socket
@@ -24,7 +24,7 @@ import struct
 import subprocess
 import tempfile
 import time
-from unittest.mock import patch
+from unittest import mock
 import uuid
 
 import pytest
@@ -84,7 +84,7 @@ def test_live_resize_preserves_data_and_notifies_qemu():
         raise TimeoutError(path)
 
     with tempfile.TemporaryDirectory(prefix="rawstor-live-resize-") as temp:
-        work = Path(temp)
+        work = pathlib.Path(temp)
         try:
             op, mp = (port(), port())
             back = work / "data"
@@ -301,12 +301,12 @@ def test_live_resize_preserves_data_and_notifies_qemu():
                 os.kill(vhost.pid, signal.SIGHUP)
 
             with (
-                patch.object(
+                mock.patch.object(
                     exordos_hyper.subprocess,
                     "run",
                     return_value=subprocess.CompletedProcess([], 0),
                 ),
-                patch.object(
+                mock.patch.object(
                     exordos_hyper.subprocess, "check_call", side_effect=notify
                 ),
             ):
@@ -333,7 +333,9 @@ def test_live_resize_preserves_data_and_notifies_qemu():
         except Exception:
             for f in streams:
                 f.flush()
-                print(f.name + "\n" + Path(f.name).read_text()[-5000:], flush=True)
+                print(
+                    f.name + "\n" + pathlib.Path(f.name).read_text()[-5000:], flush=True
+                )
             raise
         finally:
             for p in reversed(processes):

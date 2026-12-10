@@ -26,11 +26,11 @@ import pytest
 # instead of failing collection when it's not installed.
 pytest.importorskip("libvirt")
 
-import libvirt  # noqa: E402
+import libvirt
 
-from gcl_sdk.agents.universal.drivers import libvirt as libvirt_driver  # noqa: E402
-from gcl_sdk.agents.universal.drivers import pool as pool_base  # noqa: E402
-from gcl_sdk.infra import constants as ic  # noqa: E402
+from gcl_sdk.agents.universal.drivers import libvirt as libvirt_driver
+from gcl_sdk.agents.universal.drivers import pool as pool_base
+from gcl_sdk.infra import constants as ic
 
 
 def _local_driver() -> libvirt_driver.LibvirtPoolDriver:
