@@ -631,55 +631,84 @@ map $http_upgrade $connection_upgrade {
         # credentials out of argv and disk; only wget inherits it. Refuse redirects
         # with custom headers so credentials cannot reach another origin.
         command = ("wget", "-O", "-", "--timeout=60", url)
-        config_file = tempfile.TemporaryFile(dir="/dev/shm") if headers else None
-        try:
-            pass_fds = ()
-            if config_file is not None:
-                config_file.write("".join(config).encode())
-                config_file.seek(0)
-                fd = config_file.fileno()
-                command = (
-                    "wget",
-                    f"--config=/proc/self/fd/{fd}",
-                    "--max-redirect=0",
-                    "-O",
-                    "-",
-                    "--timeout=60",
-                    url,
+        # Files cannot fill a pipe and block the archive stream while we wait.
+        with (
+            tempfile.TemporaryFile() as wget_stderr,
+            tempfile.TemporaryFile() as tar_stderr,
+        ):
+            wgetps = tarps = None
+            try:
+                config_file = (
+                    tempfile.TemporaryFile(dir="/dev/shm") if headers else None
                 )
-                pass_fds = (fd,)
-            wgetps = subprocess.Popen(
-                command,
-                pass_fds=pass_fds,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-        finally:
-            if config_file is not None:
-                config_file.close()
-        tarps = subprocess.Popen(
-            (
-                "sudo",
-                "-u",
-                "www-data",
-                "tar",
-                key,
-                "--no-same-owner",
-                "-xvf",
-                "-",
-                "-C",
-                tmpdir,
-            ),
-            stdin=wgetps.stdout,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        tar_rc = tarps.wait()
-        wget_rc = wgetps.wait()
-        if tar_rc != 0 or wget_rc != 0:
-            wgetps.kill()
-            tarps.kill()
-            return f"{command[0]}({wget_rc}):{wgetps.stderr.read()}\ntar({tar_rc}):{tarps.stderr.read()}"
+                try:
+                    pass_fds = ()
+                    if config_file is not None:
+                        config_file.write("".join(config).encode())
+                        config_file.seek(0)
+                        fd = config_file.fileno()
+                        command = (
+                            "wget",
+                            f"--config=/proc/self/fd/{fd}",
+                            "--max-redirect=0",
+                            "-O",
+                            "-",
+                            "--timeout=60",
+                            url,
+                        )
+                        pass_fds = (fd,)
+                    wgetps = subprocess.Popen(
+                        command,
+                        pass_fds=pass_fds,
+                        stdout=subprocess.PIPE,
+                        stderr=wget_stderr,
+                    )
+                finally:
+                    if config_file is not None:
+                        config_file.close()
+                tarps = subprocess.Popen(
+                    (
+                        "sudo",
+                        "-u",
+                        "www-data",
+                        "tar",
+                        key,
+                        "--no-same-owner",
+                        "-xvf",
+                        "-",
+                        "-C",
+                        tmpdir,
+                    ),
+                    stdin=wgetps.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=tar_stderr,
+                )
+                # Only tar should hold the read end, so early exit reaches wget.
+                wgetps.stdout.close()
+                tar_rc = tarps.wait()
+                if tar_rc != 0 and wgetps.poll() is None:
+                    wgetps.kill()
+                wget_rc = wgetps.wait()
+                if tar_rc != 0 or wget_rc != 0:
+
+                    def tail(stream):
+                        stream.seek(0, os.SEEK_END)
+                        stream.seek(max(0, stream.tell() - 8192))
+                        return stream.read().decode("utf-8", errors="replace")
+
+                    return (
+                        f"{command[0]}({wget_rc}):{tail(wget_stderr)}\n"
+                        f"tar({tar_rc}):{tail(tar_stderr)}"
+                    )
+            finally:
+                # Also clean up if spawning tar or waiting for either child raises.
+                if wgetps is not None:
+                    wgetps.stdout.close()
+                for child in (tarps, wgetps):
+                    if child is not None:
+                        if child.poll() is None:
+                            child.kill()
+                        child.wait()
         self._clean_external_symlinks(tmpdir)
         if os.path.exists(tgtdir):
             utils.swap_dirs(tmpdir, tgtdir)
