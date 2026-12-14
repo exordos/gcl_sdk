@@ -1191,3 +1191,55 @@ def test_remote_client_selects_insecure_before_using_bindings(monkeypatch):
     monkeypatch.setattr(exordos_hyper, "rawstor", module)
     assert exordos_hyper._rawstor_module() is module
     module.initialize.assert_called_once_with(insecure=True)
+
+
+@pytest.mark.parametrize("project", [sys_uuid.UUID(int=0), sys_uuid.uuid4()])
+def test_delete_retries_failed_vhost_stop_after_inventory_refresh(
+    tmp_path, monkeypatch, file_objects, project
+):
+    driver = _driver(tmp_path)
+    calls = _no_op_systemctl(monkeypatch)
+    volume = pool_base.MachineVolume(
+        uuid=sys_uuid.uuid4(),
+        project_id=project,
+        size=1,
+        machine=sys_uuid.uuid4(),
+        storage_location="mds://core:7776/",
+    )
+    file_objects(driver, volume)
+    driver._write_remote_location_drop_in(volume.uuid, driver._rawstor_address(volume))
+    domain, _ = _power_domain(
+        driver, monkeypatch, active=False, shared=True, volume_uuid=volume.uuid
+    )
+    meta = pool_base.MetaVolume(
+        uuid=volume.uuid,
+        pool=sys_uuid.uuid4(),
+        project_id=project,
+        storage_location=volume.storage_location,
+        size=1,
+    )
+    pool = mock.Mock(dp_volume_map={volume.uuid: volume})
+    pool.load_driver.return_value = driver
+    disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
+    with mock.patch.object(
+        subprocess, "check_call", side_effect=subprocess.CalledProcessError(1, disable)
+    ) as failed:
+        with pytest.raises(subprocess.CalledProcessError):
+            meta.delete_from_dp(pool)
+        failed.assert_called_once_with(disable)
+    domain.detachDeviceFlags.assert_called_once()
+    assert driver._read_remote_location(volume.uuid)
+
+    # A new driver sees no attached disk after libvirt completed the detach.
+    restarted = _driver(tmp_path)
+    monkeypatch.setattr(restarted, "_domains_with_xml", lambda: ())
+    pool.load_driver.return_value = restarted
+    pool.dp_volume_map = {v.uuid: v for v in restarted.list_volumes()}
+    assert not pool.dp_volume_map
+    meta.restore_from_dp(pool)
+    assert meta.machine is None
+    meta.delete_from_dp(pool)
+    assert calls.count(disable) == 1
+    assert restarted._read_remote_location(volume.uuid) is None
+    with pytest.raises(pool_base.ua_driver_exc.ResourceNotFound):
+        meta.restore_from_dp(pool)

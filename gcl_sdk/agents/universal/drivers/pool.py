@@ -1131,8 +1131,22 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             project_id=self.project_id,
         )
 
+    def _lookup_dp_volume(self, pool: MetaPool) -> MachineVolume:
+        if self.uuid in pool.dp_volume_map:
+            return pool.dp_volume_map[self.uuid]
+        # Libvirt can finish detaching before vhost shutdown fails. The
+        # per-volume drop-in survives that failure and is readable by UUID.
+        if self.storage_location:
+            try:
+                volume = pool.load_driver().get_volume(self.uuid)
+            except VolumeNotFoundError as error:
+                raise ua_driver_exc.ResourceNotFound(resource=self) from error
+            if volume.storage_location and volume.project_id == self.project_id:
+                return volume
+        raise ua_driver_exc.ResourceNotFound(resource=self)
+
     def _existing_dp_volume(self, pool: MetaPool) -> MachineVolume:
-        volume = pool.dp_volume_map[self.uuid]
+        volume = self._lookup_dp_volume(pool)
         volume.storage_location = self.storage_location
         volume.storage_policy = self.storage_policy
         return volume
@@ -1268,29 +1282,20 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if pool is None:
             raise ValueError(f"The pool is not provided for volume {self.uuid}")
 
-        if self.uuid not in pool.dp_volume_map:
-            raise ua_driver_exc.ResourceNotFound(resource=self)
-
-        dp_volume = pool.dp_volume_map[self.uuid]
+        dp_volume = self._lookup_dp_volume(pool)
         self._from_dp_volume(dp_volume)
 
     def delete_from_dp(self, pool: MetaPool) -> None:
         """Delete the resource from the data plane."""
-        if self.uuid not in pool.dp_volume_map:
-            raise ua_driver_exc.ResourceNotFound(resource=self)
-
-        driver: AbstractPoolDriver = pool.load_driver()
         dp_volume = self._existing_dp_volume(pool)
+        driver: AbstractPoolDriver = pool.load_driver()
         self._detach_volume(pool, driver, dp_volume)
         self._delete_volume(pool, driver, dp_volume)
 
     def update_on_dp(self, pool: MetaPool) -> None:
         """Update the resource on the data plane."""
-        if self.uuid not in pool.dp_volume_map:
-            raise ua_driver_exc.ResourceNotFound(resource=self)
-
-        driver: AbstractPoolDriver = pool.load_driver()
         dp_volume = self._existing_dp_volume(pool)
+        driver: AbstractPoolDriver = pool.load_driver()
         machine = dp_volume.machine
         unknown_action = True
 

@@ -1153,3 +1153,27 @@ def test_shared_volume_preserves_unobservable_logical_pool_on_restore():
         )
     )
     assert volume.storage_pool == "logical-pool"
+
+
+@pytest.mark.parametrize("local", [True, False], ids=["local", "other-project"])
+def test_remote_delete_rejects_unrelated_volume_after_inventory_refresh(local):
+    volume = pool_driver.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.UUID(int=0),
+        storage_location="mds://core:7776/",
+        size=1,
+    )
+    pool = mock.Mock(dp_volume_map={})
+    driver = pool.load_driver.return_value
+    driver.get_volume.return_value = pool_driver.MachineVolume(
+        uuid=volume.uuid,
+        project_id=volume.project_id if local else sys_uuid.uuid4(),
+        storage_location=None if local else volume.storage_location,
+        size=1,
+    )
+    with pytest.raises(pool_driver.ua_driver_exc.ResourceNotFound):
+        volume.delete_from_dp(pool)
+    driver.get_volume.assert_called_once_with(volume.uuid)
+    driver.detach_volume.assert_not_called()
+    driver.delete_volume.assert_not_called()
