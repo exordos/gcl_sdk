@@ -1305,3 +1305,40 @@ def test_resize_preserves_domain_index_when_storage_read_omits_it(index):
     assert volume.index == index
     assert volume.machine == actual.machine
     assert volume.size == 12
+
+
+def test_local_reattach_rejected_after_successful_detach():
+    old, new = sys_uuid.uuid4(), sys_uuid.uuid4()
+    volume = pool_driver.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        machine=new,
+        size=1,
+        index=2,
+        storage_pool="local",
+    )
+    actual = volume._to_dp_volume()
+    actual.machine = old
+    pool = mock.Mock(dp_volume_map={volume.uuid: actual})
+    driver = pool.load_driver.return_value
+    driver.reports_volume_machine = False
+    driver.attach_volume.side_effect = pool_driver.VolumeAlreadyAttachedError(
+        volume=volume.uuid, machine=new
+    )
+    refreshed = volume._to_dp_volume()
+    refreshed.machine = None
+    refreshed.index = 4096
+    driver.get_volume.return_value = refreshed
+    volume.update_on_dp(pool)
+    driver.detach_volume.assert_called_once_with(actual)
+    assert driver.attach_volume.call_args.args[0].machine == new
+    assert volume.machine is None
+    assert volume.index == 4096
+    volume.restore_from_dp(pool)
+    assert volume.machine is None
+    volume.machine = new
+    driver.attach_volume.side_effect = None
+    volume.update_on_dp(pool)
+    driver.detach_volume.assert_called_once()
+    assert volume.machine == new

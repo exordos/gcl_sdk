@@ -1018,19 +1018,22 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if dp_volume.storage_pool is not None or not self.storage_location:
             self.storage_pool = dp_volume.storage_pool
 
-    def _actualize_attachment(self, pool: MetaPool, dp_volume: MachineVolume) -> bool:
-        """Return whether the driver completed the requested change."""
+    def _actualize_attachment(
+        self, pool: MetaPool, dp_volume: MachineVolume
+    ) -> tp.Optional[sys_uuid.UUID]:
+        """Return the last confirmed assignment for drivers without readback."""
         driver = pool.load_driver()
         if dp_volume.machine is not None:
             if not self._detach_volume(pool, driver, dp_volume):
-                return False
+                return dp_volume.machine
         if self.machine is None:
-            return True
+            return None
 
         # Keep the inventory unchanged until the driver reports the result.
         target = copy.deepcopy(dp_volume)
         target.machine = self.machine
-        return self._attach_volume(pool, driver, target)
+        # A failed second step cannot undo a successful detach.
+        return self.machine if self._attach_volume(pool, driver, target) else None
 
     def _create_volume(
         self,
@@ -1279,7 +1282,25 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self._is_root_volume():
             return
 
-        self._attach_volume(pool, driver, dp_volume)
+        try:
+            attached = self._attach_volume(pool, driver, dp_volume)
+        except (OSError, subprocess.CalledProcessError, RuntimeError):
+            if not self.storage_location:
+                raise
+            self._recover_attachment(pool)
+        else:
+            if not attached and self.storage_location:
+                pool.dp_volume_map.pop(self.uuid, None)
+                self.restore_from_dp(pool)
+
+    def _recover_attachment(self, pool: MetaPool) -> None:
+        # Creation records metadata only after dump_to_dp returns. Keep the
+        # volume discoverable even if cleanup has to wait for another pass.
+        LOG.exception("Unable to change attachment of %s", self.uuid)
+        pool.dp_volume_map.pop(self.uuid, None)
+        self.machine = None
+        self.restore_from_dp(pool)
+        self.status = VolumeStatus.ERROR.value
 
     def restore_from_dp(self, pool: tp.Optional[MetaPool]) -> None:
         """Load the pool information."""
@@ -1380,17 +1401,11 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self.machine != dp_volume.machine:
             unknown_action = False
             try:
-                if self._actualize_attachment(pool, dp_volume):
-                    fallback_machine = self.machine
+                fallback_machine = self._actualize_attachment(pool, dp_volume)
             except (OSError, subprocess.CalledProcessError, RuntimeError):
                 if not self.storage_location:
                     raise
-                # A failed reattach can leave the disk detached. Re-read it
-                # instead of publishing either the old or the requested VM.
-                LOG.exception("Unable to change attachment of %s", self.uuid)
-                pool.dp_volume_map.pop(self.uuid, None)
-                self.restore_from_dp(pool)
-                self.status = VolumeStatus.ERROR.value
+                self._recover_attachment(pool)
                 return
 
         # TODO(akremenetsky): Add image actualization for volumes

@@ -1375,3 +1375,59 @@ def test_failed_reattach_keeps_volume_visible_until_cleanup(
     assert meta.machine is None
     assert calls.count(disable) == 2
     assert not driver._pending_detach(volume.uuid).exists()
+
+
+@pytest.mark.parametrize("fail_stop", [False, True])
+@pytest.mark.parametrize("timeout", [False, True])
+def test_create_failure_preserves_metadata_for_cleanup(
+    tmp_path, monkeypatch, file_objects, fail_stop, timeout
+):
+    agent = pool_base.PoolAgentDriver(meta_file=str(tmp_path / "meta.json"))
+    agent.start()
+    pool = pool_base.MetaPool(
+        uuid=sys_uuid.uuid4(), driver_spec=pool_base.DummyPoolDriverSpec()
+    )
+    agent.create(pool.to_ua_resource("pool"))
+    volume = pool_base.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        pool=pool.uuid,
+        size=1,
+        machine=sys_uuid.uuid4(),
+        index=1,
+        storage_location="mds://core:7776/",
+    )
+    resource = volume.to_ua_resource("pool_volume")
+    driver = _driver(tmp_path)
+    file_objects(driver, volume)
+    domain, _ = _power_domain(driver, monkeypatch, active=False, shared=True)
+    monkeypatch.setattr(driver, "_domains_with_xml", lambda: ())
+    monkeypatch.setattr(
+        driver,
+        "_wait_for_socket",
+        mock.Mock(side_effect=TimeoutError if timeout else None),
+    )
+    domain.attachDeviceFlags.side_effect = exordos_hyper.libvirt.libvirtError(
+        "attach failed"
+    )
+    monkeypatch.setattr(pool_base.MetaPool, "load_driver", lambda self: driver)
+    agent._coordinator_storage["pool"][pool.uuid].dp_machine_map[volume.machine] = (
+        mock.Mock()
+    )
+    calls = _no_op_systemctl(monkeypatch)
+    disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
+
+    def systemctl(cmd):
+        if cmd == disable and fail_stop:
+            raise subprocess.CalledProcessError(1, cmd)
+        calls.append(cmd)
+
+    with mock.patch.object(subprocess, "check_call", side_effect=systemctl):
+        created = agent.create(resource)
+        assert created.value["status"] == "ERROR"
+        assert created.value["machine"] is None
+        assert driver._pending_detach(volume.uuid).exists() is fail_stop
+        assert domain.attachDeviceFlags.called is (not timeout)
+    assert agent.get(resource).value["status"] == "ACTIVE"
+    assert not driver._pending_detach(volume.uuid).exists()
+    assert calls.count(disable) == 1

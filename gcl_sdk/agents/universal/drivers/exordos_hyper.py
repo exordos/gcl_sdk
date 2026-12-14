@@ -612,12 +612,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             )
 
         domain = self._ensure_shared_memory(domain, domain_xml)
-        self._write_remote_location_drop_in(volume.uuid, address)
-        # Enabling the unit can succeed even if socket readiness times out.
-        pending = self._pending_detach(volume.uuid)
-        pending.touch()
-        self._start_vhost(volume.uuid)
-
         devices = len(domain_element.findall(".//devices/disk"))
         device_name = "vd" + chr(ord("a") + devices)
         disk_xml = libvirt_driver.XMLLibvirtInstance.vhostuser_disk_xml(
@@ -627,6 +621,13 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         flags = libvirt.VIR_DOMAIN_AFFECT_CONFIG
         if domain.isActive():
             flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
+
+        self._write_remote_location_drop_in(volume.uuid, address)
+        # Enabling the unit can succeed even if socket readiness times out.
+        pending = self._pending_detach(volume.uuid)
+        pending.touch()
+        self._start_vhost(volume.uuid)
+
         try:
             domain.attachDeviceFlags(disk_xml, flags)
         except libvirt.libvirtError as e:
@@ -634,7 +635,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 raise pool_base.VolumeAlreadyAttachedError(
                     volume=volume.uuid, machine=volume.machine
                 )
-            raise
+            raise RuntimeError(f"Unable to attach RawStor volume {volume.uuid}") from e
 
         pending.unlink(missing_ok=True)
 
