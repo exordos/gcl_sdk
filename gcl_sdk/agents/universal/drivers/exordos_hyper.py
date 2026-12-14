@@ -17,6 +17,7 @@
 import logging
 import operator
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -198,6 +199,9 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             time.sleep(SOCKET_WAIT_INTERVAL)
 
+    def _pending_detach(self, volume_uuid):
+        return pathlib.Path(self._vhost_drop_in_dir(volume_uuid)) / "detach-pending"
+
     def _stop_vhost(self, volume_uuid: sys_uuid.UUID) -> None:
         self._vhost_refreshed_sizes.pop(volume_uuid, None)
         # `disable --now` on a unit that was never enabled is a no-op
@@ -221,7 +225,8 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             subprocess.check_call(
                 ["systemctl", "disable", "--now", self._vhost_unit(volume_uuid)]
             )
-        self._remove_remote_location_drop_in(volume_uuid)
+        # A retained volume still needs its address for discovery and reattach.
+        self._pending_detach(volume_uuid).unlink(missing_ok=True)
 
     def _find_rawstor_disk(
         self, domain: ET.Element, volume_uuid: sys_uuid.UUID
@@ -492,6 +497,12 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         # no rawstor backing store of its own.
         remote_address = self._read_remote_location(volume)
         if remote_address is not None:
+            if (
+                volume not in attachments
+                and self._pending_detach(volume).exists()
+                and not self._dry_run
+            ):
+                self._stop_vhost(volume)
             target = _rawstor_module().Target(self._target_uri(volume, remote_address))
             try:
                 spec = target.spec()
@@ -565,6 +576,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         # all) is a no-op - but a real failure to stop it must abort the
         # delete rather than orphan an enabled unit.
         self._stop_vhost(volume.uuid)
+        self._remove_remote_location_drop_in(volume.uuid)
 
         LOG.debug("The rawstor volume %s has been deleted", volume.uuid)
 
@@ -640,6 +652,9 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         if domain.isActive():
             flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
         try:
+            # Persist the intent before libvirt can remove the attachment.
+            if self._read_remote_location(volume.uuid) is not None:
+                self._pending_detach(volume.uuid).touch()
             domain.detachDeviceFlags(ET.tostring(disk, "unicode"), flags)
         except libvirt.libvirtError as e:
             if e.get_error_code() == libvirt.VIR_ERR_OPERATION_INVALID:

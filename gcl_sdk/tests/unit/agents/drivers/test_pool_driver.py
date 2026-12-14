@@ -1177,3 +1177,66 @@ def test_remote_delete_rejects_unrelated_volume_after_inventory_refresh(local):
     driver.get_volume.assert_called_once_with(volume.uuid)
     driver.detach_volume.assert_not_called()
     driver.delete_volume.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["attach", "detach", "reattach"])
+@pytest.mark.parametrize("reports_machine", [True, False])
+def test_update_reports_applied_attachment(operation, reports_machine):
+    previous = None if operation == "attach" else sys_uuid.uuid4()
+    desired = None if operation == "detach" else sys_uuid.uuid4()
+    volume = pool_driver.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        machine=desired,
+        storage_location="mds://core:7776/",
+        size=1,
+        index=1,
+    )
+    actual = volume._to_dp_volume()
+    actual.machine = previous
+    pool = mock.Mock(dp_volume_map={} if previous is None else {volume.uuid: actual})
+    driver = pool.load_driver.return_value
+    refreshed = volume._to_dp_volume()
+    refreshed.machine = desired if reports_machine else None
+    driver.get_volume.side_effect = (
+        [actual, refreshed] if previous is None else [refreshed]
+    )
+    volume.update_on_dp(pool)
+    assert volume.machine == desired
+    assert driver.attach_volume.called == (desired is not None)
+    assert driver.detach_volume.called == (previous is not None)
+
+
+def test_detached_volume_connection_failure_does_not_hide_inventory(tmp_path):
+    agent = pool_driver.PoolAgentDriver(meta_file=str(tmp_path / "meta.json"))
+    agent.start()
+    pool_id = _make_pool(agent)
+    volumes = [
+        pool_driver.MetaVolume(
+            uuid=sys_uuid.uuid4(),
+            pool=pool_id,
+            project_id=sys_uuid.uuid4(),
+            storage_location="mds://core:7776/",
+            size=2,
+        )
+        for _ in range(2)
+    ]
+    for volume in volumes:
+        agent._add_to_meta("pool_volume", volume)
+
+    failed, healthy = volumes
+    observed = healthy._to_dp_volume()
+    observed.status = "ACTIVE"
+    driver = mock.Mock()
+    driver.get_volume.side_effect = [ConnectionRefusedError(), observed]
+    with mock.patch.object(pool_driver.MetaPool, "load_driver", return_value=driver):
+        inventory = {r.uuid: r for r in agent.list("pool_volume")}
+        assert inventory[failed.uuid].value["status"] == "ERROR"
+        assert inventory[failed.uuid].value["size"] == 2
+        assert inventory[healthy.uuid].value["status"] == "ACTIVE"
+        driver.get_volume.side_effect = ConnectionRefusedError()
+        with pytest.raises(ConnectionRefusedError):
+            agent.delete(inventory[failed.uuid])
+        driver.delete_volume.assert_not_called()
+        assert agent.get(inventory[failed.uuid]).value["status"] == "ERROR"

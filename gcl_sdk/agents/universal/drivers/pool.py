@@ -22,6 +22,7 @@ import enum
 import logging
 import os
 import random
+import subprocess
 import typing as tp
 import uuid as sys_uuid
 
@@ -1205,6 +1206,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             "storage_pool",
             "storage_location",
             "storage_policy",
+            "size",
             "project_id",
         }
 
@@ -1282,7 +1284,14 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if pool is None:
             raise ValueError(f"The pool is not provided for volume {self.uuid}")
 
-        dp_volume = self._lookup_dp_volume(pool)
+        try:
+            dp_volume = self._lookup_dp_volume(pool)
+        except (OSError, subprocess.CalledProcessError):
+            # Keep the resource visible so an unavailable MDS or a failed
+            # local stop neither aborts inventory nor acknowledges deletion.
+            LOG.exception("Unable to restore remote volume %s", self.uuid)
+            self.status = VolumeStatus.ERROR.value
+            return
         self._from_dp_volume(dp_volume)
 
     def delete_from_dp(self, pool: MetaPool) -> None:
@@ -1296,7 +1305,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         """Update the resource on the data plane."""
         dp_volume = self._existing_dp_volume(pool)
         driver: AbstractPoolDriver = pool.load_driver()
-        machine = dp_volume.machine
+        requested_machine = self.machine
         unknown_action = True
 
         # A resize must charge the actual pool. Never infer an existing
@@ -1361,8 +1370,9 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         dp_volume = driver.get_volume(self.uuid)
         self._from_dp_volume(dp_volume)
 
-        # Not all drivers support machine field on `get` operation
-        self.machine = machine
+        # Some drivers omit the machine on get. The attachment operation
+        # completed successfully, so report the applied assignment.
+        self.machine = requested_machine
 
 
 @dataclasses.dataclass

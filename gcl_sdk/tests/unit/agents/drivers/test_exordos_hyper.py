@@ -1194,8 +1194,9 @@ def test_remote_client_selects_insecure_before_using_bindings(monkeypatch):
 
 
 @pytest.mark.parametrize("project", [sys_uuid.UUID(int=0), sys_uuid.uuid4()])
-def test_delete_retries_failed_vhost_stop_after_inventory_refresh(
-    tmp_path, monkeypatch, file_objects, project
+@pytest.mark.parametrize("operation", ["detach", "delete"])
+def test_failed_vhost_stop_retries_after_inventory_refresh(
+    tmp_path, monkeypatch, file_objects, project, operation
 ):
     driver = _driver(tmp_path)
     calls = _no_op_systemctl(monkeypatch)
@@ -1225,7 +1226,10 @@ def test_delete_retries_failed_vhost_stop_after_inventory_refresh(
         subprocess, "check_call", side_effect=subprocess.CalledProcessError(1, disable)
     ) as failed:
         with pytest.raises(subprocess.CalledProcessError):
-            meta.delete_from_dp(pool)
+            if operation == "delete":
+                meta.delete_from_dp(pool)
+            else:
+                meta.update_on_dp(pool)
         failed.assert_called_once_with(disable)
     domain.detachDeviceFlags.assert_called_once()
     assert driver._read_remote_location(volume.uuid)
@@ -1236,10 +1240,20 @@ def test_delete_retries_failed_vhost_stop_after_inventory_refresh(
     pool.load_driver.return_value = restarted
     pool.dp_volume_map = {v.uuid: v for v in restarted.list_volumes()}
     assert not pool.dp_volume_map
+    with mock.patch.object(
+        subprocess, "check_call", side_effect=subprocess.CalledProcessError(1, disable)
+    ) as failed:
+        meta.restore_from_dp(pool)
+        assert meta.status == "ERROR"
+        failed.assert_called_once_with(disable)
     meta.restore_from_dp(pool)
-    assert meta.machine is None
-    meta.delete_from_dp(pool)
+    assert meta.status == "ACTIVE"
     assert calls.count(disable) == 1
+    assert meta.machine is None
+    assert restarted._read_remote_location(volume.uuid)
+    meta.restore_from_dp(pool)
+    assert calls.count(disable) == 1
+    meta.delete_from_dp(pool)
     assert restarted._read_remote_location(volume.uuid) is None
     with pytest.raises(pool_base.ua_driver_exc.ResourceNotFound):
         meta.restore_from_dp(pool)
