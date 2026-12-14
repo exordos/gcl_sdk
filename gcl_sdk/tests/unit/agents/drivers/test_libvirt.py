@@ -635,6 +635,8 @@ def test_move_after_ambiguous_detach_uses_domain_inventory(monkeypatch, owner):
     def attach(target):
         nonlocal current
         assert current is None
+        assert target.uuid == uid
+        assert target.machine == new
         current = target.machine
 
     monkeypatch.setattr(driver, "_domains_with_xml", domains)

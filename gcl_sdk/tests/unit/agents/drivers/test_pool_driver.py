@@ -1237,7 +1237,15 @@ def test_update_reports_applied_attachment(
     assert driver.attach_volume.called == (
         desired is not None and (previous is None or not rejected or changed)
     )
+    if driver.attach_volume.called:
+        target = driver.attach_volume.call_args.args[0]
+        assert target.uuid == volume.uuid
+        assert target.machine == desired
     assert driver.detach_volume.called == (previous is not None)
+    if previous is not None:
+        source = driver.detach_volume.call_args.args[0]
+        assert source.uuid == volume.uuid
+        assert source.machine == previous
 
 
 def test_detached_volume_connection_failure_does_not_hide_inventory(tmp_path):

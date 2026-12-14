@@ -14,6 +14,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import errno
 import logging
 import operator
 import os
@@ -203,6 +204,19 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         return pathlib.Path(self._vhost_drop_in_dir(volume_uuid)) / "detach-pending"
 
     def _stop_vhost(self, volume_uuid: sys_uuid.UUID) -> None:
+        # Even a successful hot-unplug request can complete asynchronously.
+        # Check all domains, including the next boot configuration, before
+        # disabling a backend on detach, delete or a cleanup retry.
+        for domain, xml in self._domains_with_xml():
+            if self._find_rawstor_disk(xml, volume_uuid) is not None:
+                raise OSError(errno.EBUSY, f"RawStor disk {volume_uuid} is attached")
+            if domain.isActive() and domain.isPersistent():
+                config = ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE))
+                if self._find_rawstor_disk(config, volume_uuid) is not None:
+                    raise OSError(
+                        errno.EBUSY, f"RawStor disk {volume_uuid} is configured"
+                    )
+
         self._vhost_refreshed_sizes.pop(volume_uuid, None)
         # `disable --now` on a unit that was never enabled is a no-op
         # (exit 0), so a nonzero exit here is a real failure to stop the

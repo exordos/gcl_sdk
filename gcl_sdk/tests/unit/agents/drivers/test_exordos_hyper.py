@@ -14,6 +14,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import errno
 import os
 import subprocess
 import types
@@ -1487,3 +1488,60 @@ def test_interrupted_first_attach_recovered_without_desired_volume(
     if not attached:
         restarted.delete(observed)
         assert not driver._read_remote_location(volume.uuid)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("persistent_only", [False, True])
+def test_delete_waits_for_confirmed_detachment(
+    tmp_path, monkeypatch, file_objects, refused, persistent_only
+):
+    driver = _driver(tmp_path)
+    calls = _no_op_systemctl(monkeypatch)
+    meta = pool_base.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.UUID(int=0),
+        machine=sys_uuid.uuid4(),
+        storage_location="mds://core:7776/",
+        size=1,
+        index=1,
+    )
+    volume = meta._to_dp_volume()
+    file_objects(driver, volume)
+    driver.create_volume(volume)
+    domain, _ = _power_domain(
+        driver, monkeypatch, active=True, shared=True, volume_uuid=volume.uuid
+    )
+    domain.isPersistent.return_value = True
+    xml = domain.XMLDesc.return_value
+    empty = "<domain><devices/></domain>"
+    live = empty if persistent_only else xml
+    monkeypatch.setattr(
+        driver, "_domains_with_xml", lambda: [(domain, ET.fromstring(live))]
+    )
+    if refused:
+        error = exordos_hyper.libvirt.libvirtError("detach refused")
+        monkeypatch.setattr(
+            error,
+            "get_error_code",
+            lambda: exordos_hyper.libvirt.VIR_ERR_OPERATION_INVALID,
+        )
+        domain.detachDeviceFlags.side_effect = error
+    pool = mock.Mock(dp_volume_map={volume.uuid: volume})
+    pool.load_driver.return_value = driver
+    calls.clear()
+    with pytest.raises(OSError, match=str(volume.uuid)) as exc:
+        meta.delete_from_dp(pool)
+    assert exc.value.errno == errno.EBUSY
+    assert not calls
+    assert driver._read_remote_location(volume.uuid)
+    assert driver._pending_detach(volume.uuid).exists()
+
+    live = empty
+    domain.XMLDesc.return_value = empty
+    meta.delete_from_dp(pool)
+    assert (
+        calls.count(["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)])
+        == 1
+    )
+    assert driver._read_remote_location(volume.uuid) is None
