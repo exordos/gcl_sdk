@@ -192,7 +192,7 @@ class TestVolumeLifecycle:
         registry = mock.MagicMock()
         monkeypatch.setattr(exordos_hyper.rawstor, "Location", lambda uri: registry)
         created = driver.create_volume(volume)
-        registry.create_account.assert_not_called()
+        registry.assert_not_called()
         factory.assert_called_once_with(
             f"mds://{volume.project_id}@10.20.0.2:7776/{volume.uuid}"
         )
@@ -230,7 +230,7 @@ class TestVolumeLifecycle:
         registry = mock.MagicMock()
         monkeypatch.setattr(exordos_hyper.rawstor, "Location", lambda uri: registry)
         created = driver.create_volume(volume)
-        registry.create_account.assert_not_called()
+        registry.assert_not_called()
         factory.assert_called_once_with(
             f"mds://{volume.project_id}@10.20.0.2:7776/{volume.uuid}"
         )
@@ -1177,7 +1177,7 @@ def test_hypervisor_never_creates_accounts_or_objects(tmp_path, monkeypatch):
     factory = mock.MagicMock(return_value=target)
     monkeypatch.setattr(exordos_hyper.rawstor, "Target", factory)
     driver.create_volume(volume)
-    registry.create_account.assert_not_called()
+    registry.assert_not_called()
     target.create.assert_not_called()
     factory.assert_called_once_with(f"mds://{project}@core:7776/{volume.uuid}")
     restored = _driver(tmp_path)
