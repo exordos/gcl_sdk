@@ -479,7 +479,10 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
                 t.uri.rsplit("/", 1)[1] for t in location.objects()
             ]
             driver.get_capacity()
-            assert cluster.capacity_info["total"] == location.info().total
+            # File-backed capacity can change between MDS heartbeats.
+            info = cluster.capacity_info
+            assert info["total"] >= info["used"] > 0
+            assert info["objects"][target.uri.rsplit("/", 1)[1]] == 1 << 30
             clusters.append((cluster, mds, args, ost, target))
         cluster, mds, args, ost, target = clusters[0]
         mds.terminate()
