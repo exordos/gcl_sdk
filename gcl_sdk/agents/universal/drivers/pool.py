@@ -1018,23 +1018,6 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if dp_volume.storage_pool is not None or not self.storage_location:
             self.storage_pool = dp_volume.storage_pool
 
-    def _actualize_attachment(
-        self, pool: MetaPool, dp_volume: MachineVolume
-    ) -> tp.Optional[sys_uuid.UUID]:
-        """Return the last confirmed assignment for drivers without readback."""
-        driver = pool.load_driver()
-        if dp_volume.machine is not None:
-            if not self._detach_volume(pool, driver, dp_volume):
-                return dp_volume.machine
-        if self.machine is None:
-            return None
-
-        # Keep the inventory unchanged until the driver reports the result.
-        target = copy.deepcopy(dp_volume)
-        target.machine = self.machine
-        # A failed second step cannot undo a successful detach.
-        return self.machine if self._attach_volume(pool, driver, target) else None
-
     def _create_volume(
         self,
         pool: MetaPool,
@@ -1216,7 +1199,9 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             "project_id",
         }
 
-    def dump_to_dp(self, pool: MetaPool) -> None:
+    def dump_to_dp(
+        self, pool: MetaPool, *, checkpoint: tp.Optional[tp.Callable[[], None]] = None
+    ) -> None:
         """Create the volume to the data plane."""
         driver: AbstractPoolDriver = pool.load_driver()
 
@@ -1282,23 +1267,29 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self._is_root_volume():
             return
 
+        # Save the verified volume before enabling vhost. A crash before
+        # libvirt records the disk must not orphan the pending cleanup.
+        if self.storage_location and checkpoint is not None:
+            checkpoint()
+
         try:
             attached = self._attach_volume(pool, driver, dp_volume)
         except (OSError, subprocess.CalledProcessError, RuntimeError):
             if not self.storage_location:
                 raise
-            self._recover_attachment(pool)
+            self._recover_attachment(pool, None)
         else:
             if not attached and self.storage_location:
                 pool.dp_volume_map.pop(self.uuid, None)
                 self.restore_from_dp(pool)
 
-    def _recover_attachment(self, pool: MetaPool) -> None:
-        # Creation records metadata only after dump_to_dp returns. Keep the
-        # volume discoverable even if cleanup has to wait for another pass.
+    def _recover_attachment(
+        self, pool: MetaPool, confirmed_machine: tp.Optional[sys_uuid.UUID]
+    ) -> None:
+        # If readback also fails, retain the last confirmed assignment.
         LOG.exception("Unable to change attachment of %s", self.uuid)
         pool.dp_volume_map.pop(self.uuid, None)
-        self.machine = None
+        self.machine = confirmed_machine
         self.restore_from_dp(pool)
         self.status = VolumeStatus.ERROR.value
 
@@ -1401,11 +1392,20 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self.machine != dp_volume.machine:
             unknown_action = False
             try:
-                fallback_machine = self._actualize_attachment(pool, dp_volume)
+                if fallback_machine is not None and self._detach_volume(
+                    pool, driver, dp_volume
+                ):
+                    fallback_machine = None
+                if fallback_machine is None and self.machine is not None:
+                    # Do not publish a requested assignment before confirmation.
+                    target = copy.deepcopy(dp_volume)
+                    target.machine = self.machine
+                    if self._attach_volume(pool, driver, target):
+                        fallback_machine = self.machine
             except (OSError, subprocess.CalledProcessError, RuntimeError):
                 if not self.storage_location:
                     raise
-                self._recover_attachment(pool)
+                self._recover_attachment(pool, fallback_machine)
                 return
 
         # TODO(akremenetsky): Add image actualization for volumes
@@ -1947,6 +1947,16 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
 
 
 class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
+    def _dump_new_resource(self, kind, meta_obj, deps):
+        if not isinstance(meta_obj, MetaVolume) or not meta_obj.storage_location:
+            return super()._dump_new_resource(kind, meta_obj, deps)
+
+        def checkpoint():
+            self._add_to_meta(kind, meta_obj)
+            self._storage.persist()
+
+        meta_obj.dump_to_dp(checkpoint=checkpoint, **deps)
+
     # Order matters
     __model_map__ = {
         "pool": MetaPool,

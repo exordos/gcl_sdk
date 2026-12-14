@@ -459,6 +459,10 @@ class MetaCoordinatorAgentDriver(MetaFileStorageAgentDriver):
         super().__init__(*args, meta_file=meta_file, **kwargs)
         self._coordinator_storage = {}
 
+    def _dump_new_resource(self, kind, meta_obj, deps):
+        """Create a resource using its resolved dependencies."""
+        meta_obj.dump_to_dp(**deps)
+
     def _get_dependencies(
         self,
         kind: str,
@@ -591,7 +595,7 @@ class MetaCoordinatorAgentDriver(MetaFileStorageAgentDriver):
         # Detect which related entities pass for restoration
         deps = self._get_dependencies(resource.kind, requirements, meta_obj)
 
-        meta_obj.dump_to_dp(**deps)
+        self._dump_new_resource(resource.kind, meta_obj, deps)
         self._add_to_meta(resource.kind, meta_obj)
 
         # Also save the object in the coordinator storage to resolve

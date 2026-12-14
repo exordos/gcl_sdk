@@ -102,6 +102,13 @@ for discovery after restart. PKI handles provisioning without MDS registration.
 Capacity and deletion checks use unfiltered `Location.objects()` across projects.
 Upgrade clients, bindings, MDS, OST and vhost together to 0.3.8.
 
+Before downgrading, stop new nil-project disk requests. Use the compatible
+agent to detach every nil-project disk and finish any pending volume removals.
+Verify that each disk is absent from both live and persistent domain XML,
+its vhost unit is inactive and disabled, and its drop-in directory has no
+`detach-pending` marker. Older agents reject detach and deletion for the nil
+UUID. Keep a compatible agent available for recovery until these checks pass.
+
 ## Transport mode
 
 The integration currently starts MDS, OST and vhost with explicit

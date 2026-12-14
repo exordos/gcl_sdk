@@ -1431,3 +1431,59 @@ def test_create_failure_preserves_metadata_for_cleanup(
     assert agent.get(resource).value["status"] == "ACTIVE"
     assert not driver._pending_detach(volume.uuid).exists()
     assert calls.count(disable) == 1
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_interrupted_first_attach_recovered_without_desired_volume(
+    tmp_path, monkeypatch, file_objects, attached
+):
+    path = str(tmp_path / "meta.json")
+    agent = pool_base.PoolAgentDriver(meta_file=path)
+    agent.start()
+    pool = pool_base.MetaPool(
+        uuid=sys_uuid.uuid4(), driver_spec=pool_base.DummyPoolDriverSpec()
+    )
+    agent.create(pool.to_ua_resource("pool"))
+    volume = pool_base.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        project_id=sys_uuid.UUID(int=0),
+        pool=pool.uuid,
+        size=1,
+        machine=sys_uuid.uuid4(),
+        index=1,
+        storage_location="mds://core:7776/",
+    )
+    driver = _driver(tmp_path)
+    file_objects(driver, volume)
+    domain, _ = _power_domain(driver, monkeypatch, active=False, shared=True)
+    monkeypatch.setattr(driver, "_wait_for_socket", mock.Mock(side_effect=SystemExit))
+    monkeypatch.setattr(pool_base.MetaPool, "load_driver", lambda self: driver)
+    agent._coordinator_storage["pool"][pool.uuid].dp_machine_map[volume.machine] = (
+        mock.Mock()
+    )
+    calls = _no_op_systemctl(monkeypatch)
+    with pytest.raises(SystemExit):
+        agent.create(volume.to_ua_resource("pool_volume"))
+    domain.attachDeviceFlags.assert_not_called()
+    assert ["systemctl", "enable", "--now", driver._vhost_unit(volume.uuid)] in calls
+
+    # No finalize, no desired volume and no in-memory state from the old agent.
+    restarted = pool_base.PoolAgentDriver(meta_file=path)
+    restarted._storage.load()
+    restarted.start()
+    restarted._coordinator_storage["pool"][pool.uuid] = pool
+    driver = _driver(tmp_path)
+    domain, _ = _power_domain(
+        driver, monkeypatch, active=False, shared=True, volume_uuid=volume.uuid
+    )
+    domain.UUIDString.return_value = str(volume.machine)
+    domains = [(domain, ET.fromstring(domain.XMLDesc()))] if attached else []
+    monkeypatch.setattr(driver, "_domains_with_xml", lambda: domains)
+    (observed,) = restarted.list("pool_volume")
+    assert observed.uuid == volume.uuid
+    assert observed.value["status"] == "ACTIVE"
+    disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
+    assert calls.count(disable) == (0 if attached else 1)
+    if not attached:
+        restarted.delete(observed)
+        assert not driver._read_remote_location(volume.uuid)

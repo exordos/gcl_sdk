@@ -1342,3 +1342,30 @@ def test_local_reattach_rejected_after_successful_detach():
     volume.update_on_dp(pool)
     driver.detach_volume.assert_called_once()
     assert volume.machine == new
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_unreadable_volume_uses_last_confirmed_attachment(detached):
+    previous = sys_uuid.uuid4()
+    volume = pool_driver.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        machine=sys_uuid.uuid4() if detached else None,
+        size=1,
+        index=2,
+        storage_location="mds://core:7776/",
+    )
+    actual = volume._to_dp_volume()
+    actual.machine = previous
+    pool = mock.Mock(dp_volume_map={volume.uuid: actual})
+    driver = pool.load_driver.return_value
+    if detached:
+        driver.attach_volume.side_effect = TimeoutError()
+    else:
+        driver.detach_volume.side_effect = OSError()
+    driver.get_volume.side_effect = OSError()
+    volume.update_on_dp(pool)
+    assert volume.status == "ERROR"
+    assert volume.machine == (None if detached else previous)
+    assert volume.uuid not in pool.dp_volume_map
