@@ -77,3 +77,12 @@ def test_default_policies_have_stable_identity_and_distinct_replication():
         ("COLD", True, 1),
         ("COLD", False, 2),
     }
+
+
+def test_volume_resource_filter_includes_both_kinds_and_all_pools():
+    pools = [uuid.uuid4(), uuid.uuid4()]
+    kinds, matches = capacity.volume_resource_filter(pools).clauses
+    assert set(kinds["kind"].value) == {"pool_volume", "storage_volume"}
+    assert [
+        clause["value"].value["storage_pool"].value for clause in matches.clauses
+    ] == [str(pool) for pool in pools]
