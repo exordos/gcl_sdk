@@ -556,6 +556,7 @@ class TestCreateMachine:
         driver.create_volume(root_vol)
 
         driver.create_machine(machine, [root_vol], [])
+        assert not driver._pending_detach(root_vol.uuid).exists()
 
         domain = driver._client.lookupByUUIDString(str(machine.uuid))
         memory_backing = ET.fromstring(domain.XMLDesc()).find("memoryBacking")
@@ -1513,6 +1514,8 @@ def test_delete_waits_for_confirmed_detachment(
         driver, monkeypatch, active=True, shared=True, volume_uuid=volume.uuid
     )
     domain.isPersistent.return_value = True
+    # Power off after detach and before the independent configuration check.
+    domain.isActive.side_effect = [True, False]
     xml = domain.XMLDesc.return_value
     empty = "<domain><devices/></domain>"
     live = empty if persistent_only else xml
@@ -1545,3 +1548,66 @@ def test_delete_waits_for_confirmed_detachment(
         == 1
     )
     assert driver._read_remote_location(volume.uuid) is None
+
+
+def test_interrupted_domain_creation_recovers_root_and_data_disks(
+    tmp_path, monkeypatch, file_objects
+):
+    path = str(tmp_path / "meta.json")
+    agent = pool_base.PoolAgentDriver(meta_file=path)
+    agent.start()
+    pool = pool_base.MetaPool(
+        uuid=sys_uuid.uuid4(), driver_spec=pool_base.DummyPoolDriverSpec()
+    )
+    agent.create(pool.to_ua_resource("pool"))
+    actual = agent._coordinator_storage["pool"][pool.uuid]
+    actual.avail_cores = 4
+    actual.avail_ram = 4096
+    project = sys_uuid.UUID(int=0)
+    machine = pool_base.MetaMachine(
+        uuid=sys_uuid.uuid4(),
+        pool=pool.uuid,
+        project_id=project,
+        name="vm",
+        cores=1,
+        ram=512,
+        port_info={"mac": "52:54:00:11:22:33", "source": "default"},
+    )
+    driver = _driver(tmp_path)
+    monkeypatch.setattr(pool_base.MetaPool, "load_driver", lambda self: driver)
+    calls = _no_op_systemctl(monkeypatch)
+    volumes = []
+    for index in range(2):
+        volume = pool_base.MetaVolume(
+            uuid=sys_uuid.uuid4(),
+            project_id=project,
+            pool=pool.uuid,
+            size=1,
+            machine=machine.uuid,
+            index=index,
+            storage_location="mds://core:7776/",
+        )
+        file_objects(driver, volume)
+        agent.create(volume.to_ua_resource("pool_volume"))
+        volumes.append(volume.uuid)
+    monkeypatch.setattr(
+        driver, "_wait_for_socket", mock.Mock(side_effect=[None, SystemExit])
+    )
+    with pytest.raises(SystemExit):
+        agent.create(machine.to_ua_resource("pool_machine"))
+    for uid in volumes:
+        assert driver._pending_detach(uid).exists()
+        assert ["systemctl", "enable", "--now", driver._vhost_unit(uid)] in calls
+
+    restarted = pool_base.PoolAgentDriver(meta_file=path)
+    restarted._storage.load()
+    restarted.start()
+    restarted._coordinator_storage["pool"][pool.uuid] = pool
+    driver = _driver(tmp_path)
+    observed = restarted.list("pool_volume")
+    assert {v.uuid for v in observed} == set(volumes)
+    for uid in volumes:
+        assert (
+            calls.count(["systemctl", "disable", "--now", driver._vhost_unit(uid)]) == 1
+        )
+        assert not driver._pending_detach(uid).exists()

@@ -174,6 +174,9 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
     ) -> None:
         if storage_location:
             self._write_remote_location_drop_in(volume_uuid, storage_location)
+            # Both initial domain definition and hotplug can fail after
+            # enabling the unit but before libvirt records the disk.
+            self._pending_detach(volume_uuid).touch()
 
         unit = self._vhost_unit(volume_uuid)
         try:
@@ -210,7 +213,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         for domain, xml in self._domains_with_xml():
             if self._find_rawstor_disk(xml, volume_uuid) is not None:
                 raise OSError(errno.EBUSY, f"RawStor disk {volume_uuid} is attached")
-            if domain.isActive() and domain.isPersistent():
+            if domain.isPersistent():
                 config = ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE))
                 if self._find_rawstor_disk(config, volume_uuid) is not None:
                     raise OSError(
@@ -401,6 +404,15 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             self._start_vhost(volume_uuid)
         super().start_machine(machine)
+
+    def _create_domain(self, domain_xml: str) -> libvirt.virDomain:
+        domain = super()._create_domain(domain_xml)
+        # Only retire cleanup intent for disks libvirt actually recorded.
+        root = ET.fromstring(domain.XMLDesc())
+        for uid in self._rawstor_attachments(((domain, root),)):
+            if self._find_rawstor_disk(root, uid) is not None:
+                self._pending_detach(uid).unlink(missing_ok=True)
+        return domain
 
     def _add_volumes_to_domain(
         self,
@@ -634,11 +646,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         if domain.isActive():
             flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
 
-        self._write_remote_location_drop_in(volume.uuid, address)
-        # Enabling the unit can succeed even if socket readiness times out.
-        pending = self._pending_detach(volume.uuid)
-        pending.touch()
-        self._start_vhost(volume.uuid)
+        self._start_vhost(volume.uuid, storage_location=address)
 
         try:
             domain.attachDeviceFlags(disk_xml, flags)
@@ -649,7 +657,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             raise RuntimeError(f"Unable to attach RawStor volume {volume.uuid}") from e
 
-        pending.unlink(missing_ok=True)
+        self._pending_detach(volume.uuid).unlink(missing_ok=True)
 
     @libvirt_driver.dry_run_decorator()
     def detach_volume(self, volume: pool_base.MachineVolume) -> None:

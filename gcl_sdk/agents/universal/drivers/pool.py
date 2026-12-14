@@ -1740,7 +1740,13 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
             "name",
         }
 
-    def dump_to_dp(self, pool: MetaPool, volumes: tp.Collection[MetaVolume]) -> None:
+    def dump_to_dp(
+        self,
+        pool: MetaPool,
+        volumes: tp.Collection[MetaVolume],
+        *,
+        checkpoint: tp.Optional[tp.Callable[[], None]] = None,
+    ) -> None:
         """Create the machine in the pool."""
         driver: AbstractPoolDriver = pool.load_driver()
 
@@ -1798,6 +1804,10 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
         # we have only single flat network.
         ports = (self._port(),)
 
+        # Initial disks are staged in memory before the VM exists. Persist
+        # them and the machine together before any backend can be enabled.
+        if checkpoint is not None and any(v.storage_location for v in pool_volumes):
+            checkpoint()
         self._create_machine(driver, dp_machine, pool_volumes, ports)
         self._allocate_resources(pool, self.cores, self.ram)
 
@@ -1956,7 +1966,7 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
 
 class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
     def _dump_new_resource(self, kind, meta_obj, deps):
-        if not isinstance(meta_obj, MetaVolume) or not meta_obj.storage_location:
+        if not isinstance(meta_obj, (MetaVolume, MetaMachine)):
             return super()._dump_new_resource(kind, meta_obj, deps)
 
         def checkpoint():
