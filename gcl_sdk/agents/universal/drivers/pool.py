@@ -1392,10 +1392,18 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self.machine != dp_volume.machine:
             unknown_action = False
             try:
-                if fallback_machine is not None and self._detach_volume(
-                    pool, driver, dp_volume
-                ):
-                    fallback_machine = None
+                if fallback_machine is not None:
+                    if self._detach_volume(pool, driver, dp_volume):
+                        fallback_machine = None
+                    elif driver.reports_volume_machine:
+                        # "Not attached" can also mean libvirt refused the
+                        # operation. Only move a disk confirmed to be free.
+                        current = driver.get_volume(self.uuid)
+                        if current.machine is not None or self.machine is None:
+                            self._from_dp_volume(current)
+                            pool.dp_volume_map[self.uuid] = current
+                            return
+                        fallback_machine = None
                 if fallback_machine is None and self.machine is not None:
                     # Do not publish a requested assignment before confirmation.
                     target = copy.deepcopy(dp_volume)
@@ -1416,7 +1424,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         observed = driver.get_volume(self.uuid)
         if observed.machine is None and not driver.reports_volume_machine:
             observed.machine = fallback_machine
-            # Plain libvirt reads storage metadata without domain disk order.
+            # Storage-only drivers cannot report the domain disk order.
             if fallback_machine is not None and fallback_machine == dp_volume.machine:
                 observed.index = dp_volume.index
         self._from_dp_volume(observed)

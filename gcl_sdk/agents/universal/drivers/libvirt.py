@@ -620,6 +620,8 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
 
 
 class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
+    reports_volume_machine = True
+
     def __init__(self, pool: pool_base.MachinePool, dry_run: bool = False):
         if pool.driver_spec is None or not isinstance(
             pool.driver_spec, pool_base.LibvirtPoolDriverSpec
@@ -1117,6 +1119,21 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         machine_volumes.sort(key=operator.attrgetter("index"))
         return machine_volumes
 
+    def _read_local_volume(
+        self, volume: libvirt.virStorageVol, storage_pool: str
+    ) -> pool_base.MachineVolume:
+        # Use the same path matching and disk order as full inventory.
+        binding = self._volume_attachments(self._domains_with_xml(), (volume,))[volume]
+        if binding is None:
+            return self._vir_volume2machine_volume(volume, storage_pool=storage_pool)
+        domain, index = binding
+        return self._vir_volume2machine_volume(
+            volume,
+            sys_uuid.UUID(domain.UUIDString()),
+            index=index,
+            storage_pool=storage_pool,
+        )
+
     def get_volume(self, volume: sys_uuid.UUID) -> pool_base.MachineVolume:
         for name in self._storage_pool_names():
             storage_pool = self._client.storagePoolLookupByName(name)
@@ -1127,18 +1144,16 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
             # Firstly try the name directly
             try:
                 vir_volume = storage_pool.storageVolLookupByName(vol_name)
-                # Explicitly pass None as the machine UUID
-                return self._vir_volume2machine_volume(
-                    vir_volume, None, storage_pool=name
-                )
             except libvirt.libvirtError as e:
                 if e.get_error_code() != libvirt.VIR_ERR_NO_STORAGE_VOL:
                     raise
+            else:
+                return self._read_local_volume(vir_volume, name)
 
             # If the volume is not found, perhaps it has a legacy name format
             for v in storage_pool.listAllVolumes():
                 if v.name().startswith(str(volume)):
-                    return self._vir_volume2machine_volume(v, None, storage_pool=name)
+                    return self._read_local_volume(v, name)
 
         raise pool_base.VolumeNotFoundError(volume=volume)
 

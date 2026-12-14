@@ -107,7 +107,10 @@ agent to detach every nil-project disk and finish any pending volume removals.
 Verify that each disk is absent from both live and persistent domain XML,
 its vhost unit is inactive and disabled, and its drop-in directory has no
 `detach-pending` marker. Older agents reject detach and deletion for the nil
-UUID. Keep a compatible agent available for recovery until these checks pass.
+UUID. If any nil-project disks remain, including detached disks, keep a
+compatible agent available for reattachment, cleanup and deletion for their
+entire lifetime. Only retire the last compatible agent after all nil-project
+disks have been removed and their vhost units have been cleaned up.
 
 ## Transport mode
 

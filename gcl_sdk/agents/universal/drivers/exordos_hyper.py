@@ -74,8 +74,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
     of its own.
     """
 
-    reports_volume_machine = True
-
     def __init__(self, pool: pool_base.MachinePool, dry_run: bool = False):
         super().__init__(pool, dry_run=dry_run)
         self._vhost_refreshed_sizes = {}

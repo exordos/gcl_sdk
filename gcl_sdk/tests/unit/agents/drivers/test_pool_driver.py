@@ -1221,13 +1221,13 @@ def test_update_reports_applied_attachment(
                 volume=volume.uuid, machine=previous
             )
     expected = desired if changed else previous
-    if rejected and previous is not None and changed:
-        # A concurrent detach completed before our call. Reattach must wait.
-        expected = None
     refreshed.machine = expected if reports_machine else None
-    driver.get_volume.side_effect = (
-        [actual, refreshed] if previous is None else [refreshed]
-    )
+    reads = [actual] if previous is None else []
+    if operation == "reattach" and rejected and changed:
+        detached = volume._to_dp_volume()
+        detached.machine = None
+        reads.append(detached)
+    driver.get_volume.side_effect = [*reads, refreshed]
     volume.update_on_dp(pool)
     assert volume.machine == expected
     assert actual.machine == previous
@@ -1235,7 +1235,7 @@ def test_update_reports_applied_attachment(
     volume.restore_from_dp(pool)
     assert volume.machine == expected
     assert driver.attach_volume.called == (
-        desired is not None and not (rejected and previous is not None)
+        desired is not None and (previous is None or not rejected or changed)
     )
     assert driver.detach_volume.called == (previous is not None)
 
