@@ -34,8 +34,8 @@ from gcl_sdk.agents.universal import constants as c
 from gcl_sdk.agents.universal import utils as ua_utils
 from gcl_sdk.agents.universal.drivers import exceptions as driver_exc
 from gcl_sdk.agents.universal.drivers import meta
-from gcl_sdk.agents.universal.drivers import rawstor_tls
 from gcl_sdk.agents.universal.drivers import pool as pool_base
+from gcl_sdk.agents.universal.drivers import rawstor_tls
 from gcl_sdk.agents.universal.drivers import storage_capacity
 from gcl_sdk.common import utils
 
@@ -144,7 +144,7 @@ class RawstorStorageClusterDriver(AbstractStorageClusterDriver):
         }
 
     def configure(self) -> None:
-        mds = urlparse(self._spec.endpoint)
+        mds = parse.urlparse(self._spec.endpoint)
         if (
             mds.scheme != "mds"
             or mds.path not in ("", "/")

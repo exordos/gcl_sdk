@@ -119,11 +119,11 @@ def test_reconcile_starts_ost_with_registration_and_checks_systemd(node):
 
 def test_inactive_ost_is_not_reported_ready(node):
     model, module = node
-    with patch.object(
+    with mock.patch.object(
         module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
     ):
         model.dump_to_dp()
-    with patch.object(
+    with mock.patch.object(
         module.subprocess, "run", return_value=subprocess.CompletedProcess([], 3)
     ):
         with pytest.raises(module.driver_exc.ResourceNotFound):
@@ -342,10 +342,10 @@ def test_native_backing_is_not_prepared_by_agent(node, location):
 def test_restore_reads_changed_config_without_applying_it(node):
     model, module = node
     with (
-        patch.object(
+        mock.patch.object(
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ),
-        patch("rawstor.Location"),
+        mock.patch("rawstor.Location"),
     ):
         model.dump_to_dp()
     config = module.OST_CONFIG_DIR / f"{model.uuid}.conf"
@@ -356,7 +356,7 @@ def test_restore_reads_changed_config_without_applying_it(node):
             module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as run,
         mock.patch("rawstor.Location"),
-        mock.patch.object(module.rawstor_cluster, "_write_if_changed") as write,
+        mock.patch.object(module, "_write_if_changed") as write,
     ):
         model.restore_from_dp()
     write.assert_not_called()

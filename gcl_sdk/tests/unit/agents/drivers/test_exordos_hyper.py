@@ -1201,7 +1201,7 @@ def test_hypervisor_never_creates_accounts_or_objects(tmp_path, monkeypatch):
 def test_remote_client_uses_only_volume_service_credentials(monkeypatch):
     from gcl_sdk.agents.universal.drivers import rawstor_tls
 
-    factory = MagicMock()
+    factory = mock.MagicMock()
     monkeypatch.setattr(rawstor_tls, "Bindings", factory)
     volume = sys_uuid.uuid4()
     exordos_hyper._rawstor_module(volume)

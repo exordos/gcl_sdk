@@ -136,7 +136,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         return parse.urlunsplit(uri._replace(netloc=f"{volume.project_id}@{endpoint}"))
 
     def _project_from_location(self, address: str) -> sys_uuid.UUID:
-        account = urlsplit(address).username or rawstor.DEFAULT_ACCOUNT
+        account = parse.urlsplit(address).username or rawstor.DEFAULT_ACCOUNT
         return sys_uuid.UUID(account)
 
     def _target_uri(self, volume_uuid: sys_uuid.UUID, address: str) -> str:

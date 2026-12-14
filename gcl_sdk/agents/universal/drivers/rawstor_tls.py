@@ -249,7 +249,7 @@ def _main():
     kind, uri, method, args, kwargs = json.load(sys.stdin)
     allowed = {
         "target": {"spec", "create", "remove", "resize"},
-        "location": {"info", "objects", "locations", "create_account"},
+        "location": {"info", "objects", "locations"},
     }
     if kind not in allowed or method not in allowed[kind]:
         raise ValueError("Unsupported RawStor operation")

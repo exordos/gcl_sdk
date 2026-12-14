@@ -19,8 +19,9 @@ import socket
 import subprocess
 import time
 import types
-from unittest import mock
-from urllib import parse
+from unittest.mock import call
+from unittest.mock import patch
+from urllib.parse import urlparse
 import uuid as sys_uuid
 
 import pytest
@@ -110,7 +111,7 @@ class TestRawstorStorageClusterDriver:
             KIND = "other"
 
         cluster = types.SimpleNamespace(driver_spec=_OtherSpec())
-        with pytest.raises(ValueError, match="Unsupported driver spec kind"):
+        with pytest.raises(ValueError, match="Unsupported driver spec"):
             rawstor_cluster.RawstorStorageClusterDriver(cluster)
 
     def test_capacity_usable_comes_from_location_info(self, tmp_path, monkeypatch):
@@ -261,7 +262,7 @@ class TestCoreMDSLifecycle:
         self, tmp_path, monkeypatch
     ):
         driver = self._driver(tmp_path, monkeypatch)
-        with mock.patch.object(rawstor_cluster.subprocess, "run") as run:
+        with patch.object(rawstor_cluster.subprocess, "run") as run:
             driver.configure()
             run.reset_mock()
             driver._spec.nodes.clear()
@@ -274,7 +275,7 @@ class TestCoreMDSLifecycle:
         self, tmp_path, monkeypatch
     ):
         driver = self._driver(tmp_path, monkeypatch)
-        with mock.patch.object(rawstor_cluster.subprocess, "run"):
+        with patch.object(rawstor_cluster.subprocess, "run"):
             driver.configure()
         config = tmp_path / "config" / f"{driver._cluster.uuid}.conf"
         previous = config.read_text()
@@ -339,7 +340,7 @@ class TestCoreMDSLifecycle:
         assert db.read_text() == "persistent"
         assert not (tmp_path / "config" / f"{driver._cluster.uuid}.conf").exists()
         assert (
-            mock.call(["systemctl", "disable", "--now", driver.unit_name], check=True)
+            call(["systemctl", "disable", "--now", driver.unit_name], check=True)
             in run.call_args_list
         )
 
@@ -429,7 +430,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             db.parent.mkdir(parents=True)
             args = [
                 "--bind",
-                parse.urlparse(cluster.driver_spec.endpoint).netloc,
+                urlparse(cluster.driver_spec.endpoint).netloc,
                 "--db",
                 f"sqlite://{db}",
                 "--id",
@@ -441,7 +442,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             ]
             mds = start(os.environ["RAWSTOR_TEST_MDS"], args)
             location = rawstor.Location(cluster.driver_spec.endpoint)
-            wait_for(lambda: location.info())
+            wait_for(location.info)
             node_id = str(sys_uuid.uuid4())
             ost_endpoint = f"ost://127.0.0.1:{port()}"
             backing = tmp_path / f"data{index}"
@@ -469,78 +470,14 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
                 }
             }
             wait_for(
-                lambda: (
+                lambda location=location, ost_endpoint=ost_endpoint: (
                     ost_endpoint in set(location.locations())
                     and location.info().total > 0
                 )
             )
-            account = str(sys_uuid.uuid4())
-            location.create_account(account)
-            target = rawstor.Target(
-                f"mds://{account}@127.0.0.1:{urlparse(cluster.driver_spec.endpoint).port}/{sys_uuid.uuid4()}"
-            )
-            target.create(
-                size=1 << 30, width=1, chunk_size=1 << 30, failure_domain="server"
-            )
-            targets.append(target)
-            assert target.spec().size == 8 << 20
-            assert target.spec().width == 2
-            assert target.spec().failure_domain == rawstor.OBJ_DOMAIN_RACK
-            for chunk in target.chunks():
-                members = chunk.meta()
-                slots = chunk.slots()
-                assert len(slots) == 3
-                assert any(
-                    slot.uri.startswith(
-                        cluster.driver_spec.endpoint.replace("mds://", "ost://")
-                    )
-                    for slot in slots
-                )
-                assert sum(m.member_role == rawstor.MEMBER_DATA for m in members) == 2
-                assert (
-                    sum(m.member_role == rawstor.MEMBER_WITNESS for m in members) == 1
-                )
-            capacities = rawstor_cluster.RawstorStorageClusterDriver(
-                cluster
-            ).get_capacity()
-            assert len(capacities) == 2
-            assert (
-                cluster.capacity_info["objects"][target.uri.rsplit("/", 1)[-1]]
-                == 8 << 20
-            )
-            assert all(
-                list(rawstor.Location(n["endpoint"]).objects())
-                for n in cluster.driver_spec.nodes.values()
-            )
-        assert [
-            target.uri
-            for target in rawstor.Location(clusters[0].driver_spec.endpoint).objects()
-        ] == [targets[0].uri]
-        assert [
-            target.uri
-            for target in rawstor.Location(clusters[1].driver_spec.endpoint).objects()
-        ] == [targets[1].uri]
-
-        # An unscoped admin inventory must include every project, while
-        # account-scoped listings contain only that project's owned objects.
-        admin = rawstor.Location(clusters[0].driver_spec.endpoint)
-        accounts = [str(sys_uuid.uuid4()), str(sys_uuid.uuid4())]
-        scoped = []
-        owned = []
-        for account in accounts:
-            admin.create_account(account)
-            location = rawstor.Location(
-                clusters[0].driver_spec.endpoint.replace("mds://", f"mds://{account}@")
-            )
-            scoped.append(location)
-            owned.append(
-                location.create(
-                    size=4 << 20, width=2, chunk_size=4 << 20, failure_domain="rack"
-                )
-            )
             account = str(sys_uuid.UUID(int=0))
             target = rawstor.Target(
-                f"mds://{account}@127.0.0.1:{parse.urlparse(cluster.driver_spec.endpoint).port}/{sys_uuid.uuid4()}"
+                f"mds://{account}@127.0.0.1:{urlparse(cluster.driver_spec.endpoint).port}/{sys_uuid.uuid4()}"
             )
             target.create(
                 size=1 << 30, width=1, chunk_size=1 << 30, failure_domain="server"

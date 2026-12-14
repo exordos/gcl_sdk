@@ -27,8 +27,8 @@ from restalchemy.dm import types_dynamic
 
 from gcl_sdk.agents.universal.drivers import exceptions as driver_exc
 from gcl_sdk.agents.universal.drivers import meta
-from gcl_sdk.agents.universal.drivers import rawstor_tls
 from gcl_sdk.agents.universal.drivers import rawstor_specs
+from gcl_sdk.agents.universal.drivers import rawstor_tls
 from gcl_sdk.agents.universal.drivers import storage_capacity
 from gcl_sdk.agents.universal.drivers.rawstor_cluster import _TOPOLOGY_WEIGHT
 from gcl_sdk.agents.universal.drivers.rawstor_cluster import _write_if_changed
@@ -113,13 +113,13 @@ class MetaStorageNode(meta.MetaDataPlaneModel):
             raise ValueError("Invalid OST failure domain path")
         config = OST_CONFIG_DIR / f"{self.uuid}.conf"
         previous_config = config.read_text() if config.exists() else None
-        config_changed = rawstor_cluster._write_if_changed(
+        config_changed = _write_if_changed(
             config,
             f'BIND_ADDR={self.driver_spec.bind_address}\nLOCATION={self.driver_spec.location}\nMDS={self.driver_spec.mds}\nADVERTISE={self.driver_spec.endpoint}\nDOMAIN_PATH={domain}\nWEIGHT={_TOPOLOGY_WEIGHT}\nEXTRA_ARGS=""\n',
         )
         unit_config = OST_UNIT_DIR / f"{self.unit_name}.d" / "exordos.conf"
         previous_unit = unit_config.read_text() if unit_config.exists() else None
-        unit_changed = rawstor_cluster._write_if_changed(unit_config, dropin)
+        unit_changed = _write_if_changed(unit_config, dropin)
         try:
             if unit_changed:
                 subprocess.run(["systemctl", "daemon-reload"], check=True)
@@ -134,7 +134,7 @@ class MetaStorageNode(meta.MetaDataPlaneModel):
                 if content is None:
                     path.unlink(missing_ok=True)
                 else:
-                    rawstor_cluster._write_if_changed(path, content)
+                    _write_if_changed(path, content)
             subprocess.run(["systemctl", "daemon-reload"], check=False)
             raise
         if previous_config is not None:
