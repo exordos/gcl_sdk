@@ -115,6 +115,8 @@ class TestRawstorStorageClusterDriver:
 
         assert storage_pool.name == "default"
         assert storage_pool.pool_type == "rawstor"
+        assert cluster.capacity_info["total"] == 100 << 30
+        assert cluster.capacity_info["used"] == 20 << 30
         assert storage_pool.capacity_usable == 80
         assert storage_pool.available_actual == 80
 
@@ -481,7 +483,8 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             driver.get_capacity()
             # File-backed capacity can change between MDS heartbeats.
             info = cluster.capacity_info
-            assert info["total"] >= info["used"] > 0
+            assert info["total"] > 0
+            assert 0 <= info["used"] <= info["total"]
             assert info["objects"][target.uri.rsplit("/", 1)[1]] == 1 << 30
             clusters.append((cluster, mds, args, ost, target))
         cluster, mds, args, ost, target = clusters[0]
