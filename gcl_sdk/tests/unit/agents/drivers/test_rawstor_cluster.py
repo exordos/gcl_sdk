@@ -410,6 +410,21 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             assert all(p.poll() is None for p in processes)
             time.sleep(0.05)
 
+    def check_ownership(cluster, jobs):
+        endpoint = cluster.driver_spec.endpoint
+        expected = {str(job.uuid): str(job.project_id) for job in jobs}
+        assert {
+            obj.uri.rsplit("/", 1)[1]: obj.account
+            for obj in rawstor.Location(endpoint).objects()
+        } == expected
+        for job in jobs:
+            scoped = endpoint.replace("mds://", f"mds://{job.project_id}@")
+            [obj] = rawstor.Location(scoped).objects()
+            assert obj.uri.rsplit("/", 1)[1] == str(job.uuid)
+            assert obj.account == str(job.project_id)
+            job.restore_from_dp(cluster)
+            assert job.size == 1
+
     try:
         clusters = []
         for index in range(2):
@@ -440,7 +455,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
             ost_endpoint = f"ost://127.0.0.1:{port()}"
             backing = tmp_path / f"data{index}"
             backing.mkdir()
-            ost = start(
+            start(
                 os.environ["RAWSTOR_TEST_OST"],
                 [
                     "--bind",
@@ -468,37 +483,44 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
                     and location.info().total > 0
                 )
             )
-            account = str(sys_uuid.UUID(int=0))
-            target = rawstor.Target(
-                f"mds://{account}@127.0.0.1:{parse.urlparse(cluster.driver_spec.endpoint).port}/{sys_uuid.uuid4()}"
-            )
-            target.create(
-                size=1 << 30, width=1, chunk_size=1 << 30, failure_domain="server"
-            )
-            assert target.spec().size == 1 << 30
-            assert target.account == account
-            assert target.uri.rsplit("/", 1)[1] in [
-                t.uri.rsplit("/", 1)[1] for t in location.objects()
-            ]
+            projects = [sys_uuid.UUID(int=0)]
+            if index == 0:
+                projects.append(sys_uuid.uuid4())
+            jobs = []
+            for project in projects:
+                job = rawstor_cluster.MetaStorageVolume(
+                    uuid=sys_uuid.uuid4(),
+                    cluster=cluster.uuid,
+                    project_id=project,
+                    storage_pool=next(iter(cluster.driver_spec.pools)),
+                    storage_location=cluster.driver_spec.endpoint,
+                    storage_policy={"mirrors": 1, "failure_domain": "server"},
+                    size=1,
+                )
+                job.dump_to_dp(cluster)
+                jobs.append(job)
+            check_ownership(cluster, jobs)
             driver.get_capacity()
             # File-backed capacity can change between MDS heartbeats.
             info = cluster.capacity_info
             assert info["total"] > 0
             assert 0 <= info["used"] <= info["total"]
-            assert info["objects"][target.uri.rsplit("/", 1)[1]] == 1 << 30
-            clusters.append((cluster, mds, args, ost, target))
-        cluster, mds, args, ost, target = clusters[0]
+            assert info["objects"] == {str(job.uuid): 1 << 30 for job in jobs}
+            clusters.append((cluster, mds, args, jobs))
+        cluster, mds, args, jobs = clusters[0]
         mds.terminate()
         mds.wait(timeout=10)
         processes.remove(mds)
         start(os.environ["RAWSTOR_TEST_MDS"], args)
         location = rawstor.Location(cluster.driver_spec.endpoint)
         wait_for(lambda: location.info())
-        assert target.spec().size == 1 << 30
-        assert clusters[1][-1].spec().size == 1 << 30
-        target.remove()
-        assert clusters[1][-1].spec().size == 1 << 30
-        clusters[1][-1].remove()
+        check_ownership(cluster, jobs)
+        other, _, _, other_jobs = clusters[1]
+        check_ownership(other, other_jobs)
+        for job in jobs:
+            job.delete_from_dp(cluster)
+        check_ownership(other, other_jobs)
+        other_jobs[0].delete_from_dp(other)
     finally:
         for p in reversed(processes):
             p.terminate()
