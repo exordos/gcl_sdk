@@ -504,7 +504,12 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 and self._pending_detach(volume).exists()
                 and not self._dry_run
             ):
-                self._stop_vhost(volume)
+                try:
+                    self._stop_vhost(volume)
+                except (OSError, subprocess.CalledProcessError) as error:
+                    # Do not let an absent or unreachable target hide a live
+                    # backend. Deletion must still fail until cleanup succeeds.
+                    raise pool_base.VolumeCleanupPendingError(volume=volume) from error
             target = _rawstor_module().Target(self._target_uri(volume, remote_address))
             try:
                 spec = target.spec()
@@ -607,7 +612,11 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             )
 
         domain = self._ensure_shared_memory(domain, domain_xml)
-        self._start_vhost(volume.uuid, storage_location=address)
+        self._write_remote_location_drop_in(volume.uuid, address)
+        # Enabling the unit can succeed even if socket readiness times out.
+        pending = self._pending_detach(volume.uuid)
+        pending.touch()
+        self._start_vhost(volume.uuid)
 
         devices = len(domain_element.findall(".//devices/disk"))
         device_name = "vd" + chr(ord("a") + devices)
@@ -621,13 +630,13 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         try:
             domain.attachDeviceFlags(disk_xml, flags)
         except libvirt.libvirtError as e:
-            # Readback must confirm the disk is absent before stopping vhost.
-            self._pending_detach(volume.uuid).touch()
             if e.get_error_code() == libvirt.VIR_ERR_OPERATION_INVALID:
                 raise pool_base.VolumeAlreadyAttachedError(
                     volume=volume.uuid, machine=volume.machine
                 )
             raise
+
+        pending.unlink(missing_ok=True)
 
     @libvirt_driver.dry_run_decorator()
     def detach_volume(self, volume: pool_base.MachineVolume) -> None:

@@ -1272,3 +1272,36 @@ def test_detached_volume_connection_failure_does_not_hide_inventory(tmp_path):
             agent.delete(inventory[failed.uuid])
         driver.delete_volume.assert_not_called()
         assert agent.get(inventory[failed.uuid]).value["status"] == "ERROR"
+
+
+@pytest.mark.parametrize("index", [0, 3])
+def test_resize_preserves_domain_index_when_storage_read_omits_it(index):
+    volume = pool_driver.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        machine=sys_uuid.uuid4(),
+        size=12,
+        index=index,
+        storage_pool="actual",
+    )
+    actual = volume._to_dp_volume()
+    actual.size = 10
+    pool = mock.Mock(
+        dp_machine_map={volume.machine: mock.Mock()},
+        storage_pools=[_make_storage_pool("actual", "COLD", True, 100, 10)],
+        dp_volume_map={volume.uuid: actual},
+    )
+    driver = pool.load_driver.return_value
+    driver.reports_volume_machine = False
+    refreshed = volume._to_dp_volume()
+    refreshed.machine = None
+    refreshed.index = 4096
+    driver.get_volume.return_value = refreshed
+    volume.update_on_dp(pool)
+    driver.resize_volume.assert_called_once()
+    assert volume.index == index
+    volume.restore_from_dp(pool)
+    assert volume.index == index
+    assert volume.machine == actual.machine
+    assert volume.size == 12

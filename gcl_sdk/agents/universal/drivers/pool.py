@@ -161,6 +161,11 @@ class VolumeNotFoundError(exceptions.UniversalAgentException):
     volume: sys_uuid.UUID
 
 
+class VolumeCleanupPendingError(exceptions.UniversalAgentException):
+    __template__ = "Volume {volume} is detached but backend cleanup is pending."
+    volume: sys_uuid.UUID
+
+
 class VolumeAlreadyAttachedError(exceptions.UniversalAgentException):
     __template__ = "The volume {volume} is already attached to machine {machine}."
     volume: sys_uuid.UUID
@@ -1284,6 +1289,9 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         try:
             dp_volume = self._lookup_dp_volume(pool)
+        except VolumeCleanupPendingError:
+            self._cleanup_pending(pool)
+            return
         except (OSError, subprocess.CalledProcessError):
             # Keep the resource visible so an unavailable MDS or a failed
             # local stop neither aborts inventory nor acknowledges deletion.
@@ -1301,6 +1309,19 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def update_on_dp(self, pool: MetaPool) -> None:
         """Update the resource on the data plane."""
+        try:
+            self._update_volume(pool)
+        except VolumeCleanupPendingError:
+            self._cleanup_pending(pool)
+
+    def _cleanup_pending(self, pool: MetaPool) -> None:
+        # Keep the fact visible and force the next lookup to retry cleanup.
+        LOG.exception("Backend cleanup pending for volume %s", self.uuid)
+        pool.dp_volume_map.pop(self.uuid, None)
+        self.machine = None
+        self.status = VolumeStatus.ERROR.value
+
+    def _update_volume(self, pool: MetaPool) -> None:
         dp_volume = self._existing_dp_volume(pool)
         driver: AbstractPoolDriver = pool.load_driver()
         fallback_machine = dp_volume.machine
@@ -1358,19 +1379,33 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         # Attachments
         if self.machine != dp_volume.machine:
             unknown_action = False
-            if self._actualize_attachment(pool, dp_volume):
-                fallback_machine = self.machine
+            try:
+                if self._actualize_attachment(pool, dp_volume):
+                    fallback_machine = self.machine
+            except (OSError, subprocess.CalledProcessError, RuntimeError):
+                if not self.storage_location:
+                    raise
+                # A failed reattach can leave the disk detached. Re-read it
+                # instead of publishing either the old or the requested VM.
+                LOG.exception("Unable to change attachment of %s", self.uuid)
+                pool.dp_volume_map.pop(self.uuid, None)
+                self.restore_from_dp(pool)
+                self.status = VolumeStatus.ERROR.value
+                return
 
         # TODO(akremenetsky): Add image actualization for volumes
 
         if unknown_action:
             LOG.error("Unknown volume action")
 
-        dp_volume = driver.get_volume(self.uuid)
-        if dp_volume.machine is None and not driver.reports_volume_machine:
-            dp_volume.machine = fallback_machine
-        self._from_dp_volume(dp_volume)
-        pool.dp_volume_map[self.uuid] = dp_volume
+        observed = driver.get_volume(self.uuid)
+        if observed.machine is None and not driver.reports_volume_machine:
+            observed.machine = fallback_machine
+            # Plain libvirt reads storage metadata without domain disk order.
+            if fallback_machine is not None and fallback_machine == dp_volume.machine:
+                observed.index = dp_volume.index
+        self._from_dp_volume(observed)
+        pool.dp_volume_map[self.uuid] = observed
 
 
 @dataclasses.dataclass

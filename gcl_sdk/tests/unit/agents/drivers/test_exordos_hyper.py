@@ -1054,6 +1054,7 @@ def test_hotplug_upgrades_only_stopped_legacy_domains(
 ):
     driver = _driver(tmp_path)
     domain, client = _power_domain(driver, monkeypatch, active=active, shared=shared)
+    _no_op_systemctl(monkeypatch)
     backend = mock.MagicMock()
     monkeypatch.setattr(driver, "_start_vhost", backend)
     volume = pool_base.MachineVolume(
@@ -1070,6 +1071,7 @@ def test_hotplug_upgrades_only_stopped_legacy_domains(
         domain.attachDeviceFlags.assert_not_called()
         return
     driver.attach_volume(volume)
+    assert not driver._pending_detach(volume.uuid).exists()
     flags = domain.attachDeviceFlags.call_args.args[1]
     assert flags == (
         exordos_hyper.libvirt.VIR_DOMAIN_AFFECT_CONFIG
@@ -1225,12 +1227,15 @@ def test_failed_vhost_stop_retries_after_inventory_refresh(
     with mock.patch.object(
         subprocess, "check_call", side_effect=subprocess.CalledProcessError(1, disable)
     ) as failed:
-        with pytest.raises(subprocess.CalledProcessError):
-            if operation == "delete":
+        if operation == "delete":
+            with pytest.raises(subprocess.CalledProcessError):
                 meta.delete_from_dp(pool)
-            else:
-                meta.update_on_dp(pool)
-        failed.assert_called_once_with(disable)
+            failed.assert_called_once_with(disable)
+        else:
+            meta.update_on_dp(pool)
+            assert meta.status == "ERROR"
+            assert meta.machine is None
+            failed.assert_called_with(disable)
     domain.detachDeviceFlags.assert_called_once()
     assert driver._read_remote_location(volume.uuid)
 
@@ -1259,7 +1264,10 @@ def test_failed_vhost_stop_retries_after_inventory_refresh(
         meta.restore_from_dp(pool)
 
 
-def test_rejected_attach_retries_vhost_cleanup(tmp_path, monkeypatch, file_objects):
+@pytest.mark.parametrize("timeout", [False, True])
+def test_rejected_attach_retries_vhost_cleanup(
+    tmp_path, monkeypatch, file_objects, timeout
+):
     driver = _driver(tmp_path)
     calls = _no_op_systemctl(monkeypatch)
     volume = pool_base.MachineVolume(
@@ -1277,8 +1285,16 @@ def test_rejected_attach_retries_vhost_cleanup(tmp_path, monkeypatch, file_objec
         error, "get_error_code", lambda: exordos_hyper.libvirt.VIR_ERR_OPERATION_INVALID
     )
     domain.attachDeviceFlags.side_effect = error
-    with pytest.raises(pool_base.VolumeAlreadyAttachedError):
+    if timeout:
+        monkeypatch.setattr(
+            driver, "_wait_for_socket", mock.Mock(side_effect=TimeoutError)
+        )
+    with pytest.raises(
+        TimeoutError if timeout else pool_base.VolumeAlreadyAttachedError
+    ):
         driver.attach_volume(volume)
+    assert domain.attachDeviceFlags.called is (not timeout)
+    assert driver._pending_detach(volume.uuid).exists()
 
     disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
     assert disable not in calls
@@ -1287,3 +1303,75 @@ def test_rejected_attach_retries_vhost_cleanup(tmp_path, monkeypatch, file_objec
     assert restarted.get_volume(volume.uuid).machine is None
     assert restarted.get_volume(volume.uuid).machine is None
     assert calls.count(disable) == 1
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_failed_reattach_keeps_volume_visible_until_cleanup(
+    tmp_path, monkeypatch, file_objects, timeout
+):
+    driver = _driver(tmp_path)
+    calls = _no_op_systemctl(monkeypatch)
+    volume = pool_base.MachineVolume(
+        uuid=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        size=1,
+        index=1,
+        machine=sys_uuid.uuid4(),
+        storage_location="mds://core:7776/",
+    )
+    target = file_objects(driver, volume)
+    driver._write_remote_location_drop_in(volume.uuid, driver._rawstor_address(volume))
+    old, _ = _power_domain(
+        driver, monkeypatch, active=False, shared=True, volume_uuid=volume.uuid
+    )
+    new, client = _power_domain(driver, monkeypatch, active=False, shared=True)
+    client.lookupByUUIDString.side_effect = [old, new]
+    monkeypatch.setattr(driver, "_domains_with_xml", lambda: ())
+    monkeypatch.setattr(
+        driver,
+        "_wait_for_socket",
+        mock.Mock(side_effect=TimeoutError if timeout else None),
+    )
+    error = exordos_hyper.libvirt.libvirtError("attach rejected")
+    monkeypatch.setattr(
+        error, "get_error_code", lambda: exordos_hyper.libvirt.VIR_ERR_OPERATION_INVALID
+    )
+    new.attachDeviceFlags.side_effect = error
+    meta = pool_base.MetaVolume(
+        uuid=volume.uuid,
+        pool=sys_uuid.uuid4(),
+        project_id=volume.project_id,
+        machine=sys_uuid.uuid4(),
+        storage_location=volume.storage_location,
+        size=1,
+        index=1,
+    )
+    pool = mock.Mock(dp_volume_map={volume.uuid: volume})
+    pool.load_driver.return_value = driver
+    disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
+
+    def fail_second_stop(cmd):
+        if cmd == disable and disable in calls:
+            raise subprocess.CalledProcessError(1, cmd)
+        calls.append(cmd)
+
+    with mock.patch.object(subprocess, "check_call", side_effect=fail_second_stop):
+        meta.update_on_dp(pool)
+        old.detachDeviceFlags.assert_called_once()
+        assert new.attachDeviceFlags.called is (not timeout)
+        assert meta.to_ua_resource("pool_volume").value["status"] == "ERROR"
+        assert meta.machine is None
+        assert driver._pending_detach(volume.uuid).exists()
+        assert volume.uuid not in pool.dp_volume_map
+        target.spec.side_effect = ConnectionRefusedError()
+        meta.restore_from_dp(pool)
+        assert meta.status == "ERROR"
+        with pytest.raises(pool_base.VolumeCleanupPendingError):
+            meta.delete_from_dp(pool)
+        target.spec.assert_not_called()
+        target.spec.side_effect = None
+    meta.restore_from_dp(pool)
+    assert meta.status == "ACTIVE"
+    assert meta.machine is None
+    assert calls.count(disable) == 2
+    assert not driver._pending_detach(volume.uuid).exists()
