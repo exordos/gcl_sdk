@@ -1180,8 +1180,20 @@ def test_remote_delete_rejects_unrelated_volume_after_inventory_refresh(local):
 
 
 @pytest.mark.parametrize("operation", ["attach", "detach", "reattach"])
-@pytest.mark.parametrize("reports_machine", [True, False])
-def test_update_reports_applied_attachment(operation, reports_machine):
+@pytest.mark.parametrize(
+    "reports_machine,rejected,changed",
+    [
+        (True, False, True),
+        (True, False, False),
+        (True, True, False),
+        (True, True, True),
+        (False, False, True),
+        (False, True, False),
+    ],
+)
+def test_update_reports_applied_attachment(
+    operation, reports_machine, rejected, changed
+):
     previous = None if operation == "attach" else sys_uuid.uuid4()
     desired = None if operation == "detach" else sys_uuid.uuid4()
     volume = pool_driver.MetaVolume(
@@ -1198,13 +1210,30 @@ def test_update_reports_applied_attachment(operation, reports_machine):
     pool = mock.Mock(dp_volume_map={} if previous is None else {volume.uuid: actual})
     driver = pool.load_driver.return_value
     refreshed = volume._to_dp_volume()
-    refreshed.machine = desired if reports_machine else None
+    driver.reports_volume_machine = reports_machine
+    if rejected:
+        if previous is None:
+            driver.attach_volume.side_effect = pool_driver.VolumeAlreadyAttachedError(
+                volume=volume.uuid, machine=desired
+            )
+        else:
+            driver.detach_volume.side_effect = pool_driver.VolumeNotAttachedError(
+                volume=volume.uuid, machine=previous
+            )
+    expected = desired if changed else previous
+    if rejected and previous is not None and changed:
+        # A concurrent detach completed before our call. Reattach must wait.
+        expected = None
+    refreshed.machine = expected if reports_machine else None
     driver.get_volume.side_effect = (
         [actual, refreshed] if previous is None else [refreshed]
     )
     volume.update_on_dp(pool)
-    assert volume.machine == desired
-    assert driver.attach_volume.called == (desired is not None)
+    assert volume.machine == expected
+    assert actual.machine == previous
+    assert driver.attach_volume.called == (
+        desired is not None and not (rejected and previous is not None)
+    )
     assert driver.detach_volume.called == (previous is not None)
 
 

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import abc
+import copy
 import dataclasses
 import datetime
 import enum
@@ -596,6 +597,9 @@ class MachinePool(
 
 
 class AbstractPoolDriver(abc.ABC):
+    # When true, machine=None from get_volume confirms detachment.
+    reports_volume_machine = False
+
     def __init__(self, dry_run: bool = False) -> None:
         super().__init__()
         self._dry_run = dry_run
@@ -1009,29 +1013,19 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if dp_volume.storage_pool is not None or not self.storage_location:
             self.storage_pool = dp_volume.storage_pool
 
-    def _actualize_attachment(self, pool: MetaPool, dp_volume: MachineVolume) -> None:
-        """Actualize the attachment of the volume."""
-        # Nothing to do if the volume's machine is correct
-        if self.machine == dp_volume.machine:
-            return
-
+    def _actualize_attachment(self, pool: MetaPool, dp_volume: MachineVolume) -> bool:
+        """Return whether the driver completed the requested change."""
         driver = pool.load_driver()
-
-        # Detach the volume
+        if dp_volume.machine is not None:
+            if not self._detach_volume(pool, driver, dp_volume):
+                return False
         if self.machine is None:
-            self._detach_volume(pool, driver, dp_volume)
-            return
+            return True
 
-        # Attach the volume
-        if dp_volume.machine is None:
-            dp_volume.machine = self.machine
-            self._attach_volume(pool, driver, dp_volume)
-            return
-
-        # Reattach from one machine to another
-        self._detach_volume(pool, driver, dp_volume)
-        dp_volume.machine = self.machine
-        self._attach_volume(pool, driver, dp_volume)
+        # Keep the inventory unchanged until the driver reports the result.
+        target = copy.deepcopy(dp_volume)
+        target.machine = self.machine
+        return self._attach_volume(pool, driver, target)
 
     def _create_volume(
         self,
@@ -1068,7 +1062,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
-    ) -> None:
+    ) -> bool:
         try:
             driver.attach_volume(dp_volume)
         except VolumeAlreadyAttachedError:
@@ -1077,25 +1071,27 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
                 "The volume %s is already attached, do nothing",
                 self.uuid,
             )
+            return False
         else:
             LOG.info(
                 "The volume %s attached to the machine %s",
                 self.uuid,
                 self.machine,
             )
+            return True
 
     def _detach_volume(
         self,
         pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
-    ) -> None:
+    ) -> bool:
         if dp_volume.machine is None:
             LOG.debug(
                 "The volume %s doesn't have a machine, skip detaching",
                 self.uuid,
             )
-            return
+            return False
 
         try:
             driver.detach_volume(dp_volume)
@@ -1105,12 +1101,14 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
                 "The volume %s is already detached, do nothing",
                 self.uuid,
             )
+            return False
         else:
             LOG.info(
                 "The volume %s detached from the machine %s",
                 self.uuid,
                 dp_volume.machine,
             )
+            return True
 
     def _to_dp_volume(self) -> MachineVolume:
         """Convert the volume to the data plane."""
@@ -1305,7 +1303,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         """Update the resource on the data plane."""
         dp_volume = self._existing_dp_volume(pool)
         driver: AbstractPoolDriver = pool.load_driver()
-        requested_machine = self.machine
+        fallback_machine = dp_volume.machine
         unknown_action = True
 
         # A resize must charge the actual pool. Never infer an existing
@@ -1360,7 +1358,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         # Attachments
         if self.machine != dp_volume.machine:
             unknown_action = False
-            self._actualize_attachment(pool, dp_volume)
+            if self._actualize_attachment(pool, dp_volume):
+                fallback_machine = self.machine
 
         # TODO(akremenetsky): Add image actualization for volumes
 
@@ -1370,9 +1369,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         dp_volume = driver.get_volume(self.uuid)
         self._from_dp_volume(dp_volume)
 
-        # Some drivers omit the machine on get. The attachment operation
-        # completed successfully, so report the applied assignment.
-        self.machine = requested_machine
+        if dp_volume.machine is None and not driver.reports_volume_machine:
+            self.machine = fallback_machine
 
 
 @dataclasses.dataclass
