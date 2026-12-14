@@ -17,7 +17,7 @@
 import logging
 import operator
 import os
-from pathlib import Path
+import pathlib
 import re
 import shutil
 import subprocess
@@ -90,7 +90,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 rawstor_tls.TLS_DIR / ("volume-" + str(volume.uuid))
             )
             return
-        location_config = Path(self._vhost_drop_in_path(volume.uuid))
+        location_config = pathlib.Path(self._vhost_drop_in_path(volume.uuid))
         if location_config.exists() and "--insecure" in location_config.read_text():
             active = subprocess.run(
                 ["systemctl", "is-active", "--quiet", self._vhost_unit(volume.uuid)],
@@ -107,10 +107,10 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             "volume-" + str(volume.uuid), volume.rawstor_tls.get("service")
         )
         unit = self._vhost_unit(volume.uuid)
-        dropin = Path(self._vhost_drop_in_dir(volume.uuid)) / "tls.conf"
-        from gcl_sdk.agents.universal.drivers.rawstor_cluster import _write_if_changed
+        dropin = pathlib.Path(self._vhost_drop_in_dir(volume.uuid)) / "tls.conf"
+        from gcl_sdk.agents.universal.drivers import rawstor_cluster
 
-        config_changed = _write_if_changed(
+        config_changed = rawstor_cluster._write_if_changed(
             dropin, "[Service]\n" + rawstor_tls.service_environment(directory)
         )
         if config_changed:

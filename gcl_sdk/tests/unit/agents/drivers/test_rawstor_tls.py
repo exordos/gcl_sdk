@@ -4,15 +4,15 @@
 import datetime
 import json
 import os
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
+import pathlib
+import types
+from unittest import mock
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509 import oid
 import pytest
 
 from gcl_sdk.agents.universal.drivers import rawstor_tls as tls
@@ -22,7 +22,7 @@ from gcl_sdk.agents.universal.drivers import rawstor_tls as tls
 def credentials():
     key = ec.generate_private_key(ec.SECP256R1())
     now = datetime.datetime.now(datetime.timezone.utc)
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+    subject = x509.Name([x509.NameAttribute(oid.NameOID.COMMON_NAME, "test")])
     cert = (
         x509.CertificateBuilder()
         .subject_name(subject)
@@ -77,10 +77,10 @@ def credentials():
 @pytest.fixture
 def destination(tmp_path, monkeypatch):
     monkeypatch.setattr(tls, "TLS_DIR", tmp_path / "tls")
-    monkeypatch.setattr(tls.os, "chown", Mock())
-    monkeypatch.setattr(tls.os, "fchown", Mock())
+    monkeypatch.setattr(tls.os, "chown", mock.Mock())
+    monkeypatch.setattr(tls.os, "fchown", mock.Mock())
     monkeypatch.setattr(
-        tls.pwd, "getpwnam", lambda _: SimpleNamespace(pw_gid=os.getgid())
+        tls.pwd, "getpwnam", lambda _: types.SimpleNamespace(pw_gid=os.getgid())
     )
     return tmp_path / "tls"
 
@@ -136,7 +136,7 @@ def test_mismatched_pair_does_not_replace_current(destination, credentials):
 
 def test_failed_reload_is_retried(destination, credentials, monkeypatch):
     directory, _ = tls.install("mds-test", credentials)
-    reload = Mock(side_effect=[RuntimeError("failed"), None])
+    reload = mock.Mock(side_effect=[RuntimeError("failed"), None])
     monkeypatch.setattr(tls, "reload_service", reload)
     with pytest.raises(RuntimeError):
         tls.reload_if_changed(directory, "rawstor-mds@test")
@@ -146,15 +146,15 @@ def test_failed_reload_is_retried(destination, credentials, monkeypatch):
 
 
 def test_reload_uses_usr1(monkeypatch):
-    run = Mock()
+    run = mock.Mock()
     monkeypatch.setattr(tls.subprocess, "run", run)
     tls.reload_service("rawstor-vhost@test")
     assert "--signal=SIGUSR1" in run.call_args.args[0]
 
 
 def test_worker_uses_current_credentials_and_returns_errno(credentials, monkeypatch):
-    run = Mock(
-        return_value=SimpleNamespace(
+    run = mock.Mock(
+        return_value=types.SimpleNamespace(
             returncode=0, stdout=json.dumps({"errno": 2, "error": "missing"})
         )
     )
@@ -166,12 +166,14 @@ def test_worker_uses_current_credentials_and_returns_errno(credentials, monkeypa
         env = run.call_args.kwargs["env"]
         assert "RAWSTOR_TLS_MDS_ID" not in env
         assert env["RAWSTOR_TLS_TRUST_DOMAIN"] == "rawstor.local"
-        assert {p.name for p in (Path(client.directory) / "current").iterdir()} == {
+        assert {
+            p.name for p in (pathlib.Path(client.directory) / "current").iterdir()
+        } == {
             "cert.crt",
             "cert.key",
             "ca.crt",
         }
-        key = Path(env["RAWSTOR_TLS_KEY"])
+        key = pathlib.Path(env["RAWSTOR_TLS_KEY"])
         assert key.stat().st_mode & 0o777 == 0o600
     assert not key.exists()
 
@@ -188,10 +190,10 @@ def test_vhost_rotates_tls_without_restarting_or_resizing(
     monkeypatch.setattr(
         driver, "_vhost_drop_in_dir", lambda _: str(tmp_path / "vhost-dropin")
     )
-    run = Mock(return_value=SimpleNamespace(returncode=0))
+    run = mock.Mock(return_value=types.SimpleNamespace(returncode=0))
     monkeypatch.setattr(tls.subprocess, "run", run)
-    monkeypatch.setattr(tls.subprocess, "check_call", Mock())
-    volume = SimpleNamespace(
+    monkeypatch.setattr(tls.subprocess, "check_call", mock.Mock())
+    volume = types.SimpleNamespace(
         uuid=uuid.uuid4(),
         storage_location="mds://host:7776/",
         rawstor_tls={"service": credentials},
@@ -223,8 +225,8 @@ def test_control_plane_key_is_not_readable_by_rawstor_services(
 
 
 def test_inventory_collects_specs_in_one_worker(credentials, monkeypatch):
-    run = Mock(
-        return_value=SimpleNamespace(
+    run = mock.Mock(
+        return_value=types.SimpleNamespace(
             returncode=0,
             stdout=json.dumps(
                 {

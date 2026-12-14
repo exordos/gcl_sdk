@@ -9,21 +9,21 @@ fresh child process so multiple identities and renewed credentials never reuse
 an old context or disturb live vhost connections.
 """
 
-from contextlib import contextmanager
+import contextlib
 import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
+import pathlib
 import pwd
 import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
+import types
 import uuid
 
-TLS_DIR = Path("/etc/rawstor/tls")
+TLS_DIR = pathlib.Path("/etc/rawstor/tls")
 
 
 def _trust_domain(ca_pem):
@@ -101,7 +101,7 @@ def install(name, credentials):
     generation = directory / digest
     if not generation.exists():
         with tempfile.TemporaryDirectory(dir=directory) as staged:
-            stage = Path(staged)
+            stage = pathlib.Path(staged)
             os.chown(stage, 0, group)
             os.chmod(stage, directory_mode)
             for key, filename in (
@@ -136,7 +136,7 @@ def remove(name):
 
 
 def environment(directory):
-    current = Path(directory) / "current"
+    current = pathlib.Path(directory) / "current"
     return {
         "RAWSTOR_TLS_TRUST_DOMAIN": _trust_domain((current / "ca.crt").read_text()),
         "RAWSTOR_TLS_CERT": str(current / "cert.crt"),
@@ -160,7 +160,7 @@ def reload_service(unit):
 
 
 def reload_if_changed(directory, unit):
-    directory = Path(directory)
+    directory = pathlib.Path(directory)
     generation = os.readlink(directory / "current")
     acknowledged = directory / "loaded"
     if acknowledged.exists() and acknowledged.read_text() == generation:
@@ -169,13 +169,13 @@ def reload_if_changed(directory, unit):
     acknowledged.write_text(generation)
 
 
-@contextmanager
+@contextlib.contextmanager
 def temporary_bindings(credentials):
     """Use control credentials in an unprivileged API process without persisting them."""
     if not credentials or credentials.get("pending"):
         raise RuntimeError("RawStor TLS credentials are not ready")
     with tempfile.TemporaryDirectory(prefix="rawstor-client-") as staged:
-        current = Path(staged) / "current"
+        current = pathlib.Path(staged) / "current"
         current.mkdir(mode=0o700)
         for name, field in (
             ("cert.crt", "cert"),
@@ -219,7 +219,7 @@ class Bindings:
             raise OSError(response["errno"], response["error"])
         value = response["value"]
         if method in ("info", "spec"):
-            return SimpleNamespace(**value)
+            return types.SimpleNamespace(**value)
         if method == "objects":
             return [
                 _Remote(self, "target", item["uri"], item["spec"]) for item in value
@@ -234,7 +234,7 @@ class _Remote:
 
     def spec(self):
         if self._spec is not None:
-            return SimpleNamespace(**self._spec)
+            return types.SimpleNamespace(**self._spec)
         return self.bindings.call(self.kind, self.uri, "spec")
 
     def __getattr__(self, method):
