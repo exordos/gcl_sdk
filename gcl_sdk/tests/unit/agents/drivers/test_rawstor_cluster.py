@@ -364,7 +364,7 @@ def test_cached_driver_reports_capacity_on_current_model(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(
     not os.environ.get("RAWSTOR_TEST_MDS") or not os.environ.get("RAWSTOR_TEST_OST"),
-    reason="Requires native RawStor 0.3.7 daemons",
+    reason="Requires native RawStor 0.3.8 daemons",
 )
 def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
     processes, streams = [], []
@@ -466,8 +466,7 @@ def test_native_registration_accounts_and_mds_restart(tmp_path, monkeypatch):
                     and location.info().total > 0
                 )
             )
-            account = str(sys_uuid.uuid4())
-            location.create_account(account)
+            account = str(sys_uuid.UUID(int=0))
             target = rawstor.Target(
                 f"mds://{account}@127.0.0.1:{parse.urlparse(cluster.driver_spec.endpoint).port}/{sys_uuid.uuid4()}"
             )

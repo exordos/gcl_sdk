@@ -1151,16 +1151,14 @@ def test_project_id_becomes_account_in_every_rawstor_uri(tmp_path, endpoint):
     assert driver._project_from_location(address) == volume.project_id
 
 
-def test_nil_project_cannot_silently_become_default_account(tmp_path, monkeypatch):
+def test_nil_project_preserved_in_location(tmp_path):
     driver = _driver(tmp_path)
-    registry = mock.MagicMock()
-    monkeypatch.setattr(exordos_hyper.rawstor, "Location", registry)
     volume = pool_base.MachineVolume(
         project_id=sys_uuid.UUID(int=0), storage_location="mds://core:7776/"
     )
-    with pytest.raises(ValueError, match="non-nil project_id"):
-        driver.create_volume(volume)
-    registry.assert_not_called()
+    address = driver._rawstor_address(volume)
+    assert address == f"mds://{volume.project_id}@core:7776/"
+    assert driver._project_from_location(address) == volume.project_id
 
 
 def test_hypervisor_never_creates_accounts_or_objects(tmp_path, monkeypatch):

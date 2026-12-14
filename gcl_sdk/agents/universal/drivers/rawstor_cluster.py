@@ -372,13 +372,6 @@ class MetaStorageVolume(meta.MetaDataPlaneModel):
     def dump_to_dp(self, cluster):
         requested_size = self.size
         target = self._target(cluster)
-        bindings = cluster.load_driver().bindings
-        try:
-            bindings.Location(self.storage_location).create_account(
-                str(self.project_id)
-            )
-        except FileExistsError:
-            pass
         try:
             spec = target.spec()
         except FileNotFoundError:
