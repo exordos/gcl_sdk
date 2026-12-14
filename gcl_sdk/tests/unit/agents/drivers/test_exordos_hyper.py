@@ -1257,3 +1257,33 @@ def test_failed_vhost_stop_retries_after_inventory_refresh(
     assert restarted._read_remote_location(volume.uuid) is None
     with pytest.raises(pool_base.ua_driver_exc.ResourceNotFound):
         meta.restore_from_dp(pool)
+
+
+def test_rejected_attach_retries_vhost_cleanup(tmp_path, monkeypatch, file_objects):
+    driver = _driver(tmp_path)
+    calls = _no_op_systemctl(monkeypatch)
+    volume = pool_base.MachineVolume(
+        uuid=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        size=1,
+        machine=sys_uuid.uuid4(),
+        storage_location="mds://core:7776/",
+    )
+    file_objects(driver, volume)
+    domain, _ = _power_domain(driver, monkeypatch, active=False, shared=True)
+    monkeypatch.setattr(driver, "_wait_for_socket", lambda path: None)
+    error = exordos_hyper.libvirt.libvirtError("attach rejected")
+    monkeypatch.setattr(
+        error, "get_error_code", lambda: exordos_hyper.libvirt.VIR_ERR_OPERATION_INVALID
+    )
+    domain.attachDeviceFlags.side_effect = error
+    with pytest.raises(pool_base.VolumeAlreadyAttachedError):
+        driver.attach_volume(volume)
+
+    disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
+    assert disable not in calls
+    restarted = _driver(tmp_path)
+    monkeypatch.setattr(restarted, "_domains_with_xml", lambda: ())
+    assert restarted.get_volume(volume.uuid).machine is None
+    assert restarted.get_volume(volume.uuid).machine is None
+    assert calls.count(disable) == 1

@@ -621,6 +621,8 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         try:
             domain.attachDeviceFlags(disk_xml, flags)
         except libvirt.libvirtError as e:
+            # Readback must confirm the disk is absent before stopping vhost.
+            self._pending_detach(volume.uuid).touch()
             if e.get_error_code() == libvirt.VIR_ERR_OPERATION_INVALID:
                 raise pool_base.VolumeAlreadyAttachedError(
                     volume=volume.uuid, machine=volume.machine

@@ -1231,6 +1231,9 @@ def test_update_reports_applied_attachment(
     volume.update_on_dp(pool)
     assert volume.machine == expected
     assert actual.machine == previous
+    volume.machine = sys_uuid.uuid4()
+    volume.restore_from_dp(pool)
+    assert volume.machine == expected
     assert driver.attach_volume.called == (
         desired is not None and not (rejected and previous is not None)
     )

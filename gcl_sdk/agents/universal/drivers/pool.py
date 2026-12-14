@@ -1367,10 +1367,10 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             LOG.error("Unknown volume action")
 
         dp_volume = driver.get_volume(self.uuid)
-        self._from_dp_volume(dp_volume)
-
         if dp_volume.machine is None and not driver.reports_volume_machine:
-            self.machine = fallback_machine
+            dp_volume.machine = fallback_machine
+        self._from_dp_volume(dp_volume)
+        pool.dp_volume_map[self.uuid] = dp_volume
 
 
 @dataclasses.dataclass
