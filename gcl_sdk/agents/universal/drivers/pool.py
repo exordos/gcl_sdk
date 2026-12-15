@@ -16,14 +16,12 @@
 from __future__ import annotations
 
 import abc
-import copy
 import dataclasses
 import datetime
 import enum
 import logging
 import os
 import random
-import subprocess
 import typing as tp
 import uuid as sys_uuid
 
@@ -597,9 +595,6 @@ class MachinePool(
 
 
 class AbstractPoolDriver(abc.ABC):
-    # When true, machine=None from get_volume confirms detachment.
-    reports_volume_machine = False
-
     def __init__(self, dry_run: bool = False) -> None:
         super().__init__()
         self._dry_run = dry_run
@@ -1003,8 +998,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def _from_dp_volume(self, dp_volume: MachineVolume) -> None:
         self.name = dp_volume.name
-        if dp_volume.size is not None:
-            self.size = dp_volume.size
+        self.size = dp_volume.size
         self.index = dp_volume.index
         self.machine = dp_volume.machine
         self.device_type = dp_volume.device_type
@@ -1014,8 +1008,33 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if dp_volume.storage_pool is not None or not self.storage_location:
             self.storage_pool = dp_volume.storage_pool
 
+    def _actualize_attachment(self, pool: MetaPool, dp_volume: MachineVolume) -> None:
+        """Actualize the attachment of the volume."""
+        # Nothing to do if the volume's machine is correct
+        if self.machine == dp_volume.machine:
+            return
+
+        driver = pool.load_driver()
+
+        # Detach the volume
+        if self.machine is None:
+            self._detach_volume(pool, driver, dp_volume)
+            return
+
+        # Attach the volume
+        if dp_volume.machine is None:
+            dp_volume.machine = self.machine
+            self._attach_volume(pool, driver, dp_volume)
+            return
+
+        # Reattach from one machine to another
+        self._detach_volume(pool, driver, dp_volume)
+        dp_volume.machine = self.machine
+        self._attach_volume(pool, driver, dp_volume)
+
     def _create_volume(
         self,
+        pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
     ) -> None:
@@ -1034,11 +1053,21 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         self.status = dp_volume.status
         LOG.info("The volume %s created", self.uuid)
 
-    def _attach_volume(
+    def _delete_volume(
         self,
+        pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
-    ) -> bool:
+    ) -> None:
+        driver.delete_volume(dp_volume)
+        LOG.info("The volume %s deleted", self.uuid)
+
+    def _attach_volume(
+        self,
+        pool: MetaPool,
+        driver: AbstractPoolDriver,
+        dp_volume: MachineVolume,
+    ) -> None:
         try:
             driver.attach_volume(dp_volume)
         except VolumeAlreadyAttachedError:
@@ -1047,20 +1076,26 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
                 "The volume %s is already attached, do nothing",
                 self.uuid,
             )
-            return False
         else:
             LOG.info(
                 "The volume %s attached to the machine %s",
                 self.uuid,
                 self.machine,
             )
-            return True
 
     def _detach_volume(
         self,
+        pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
-    ) -> bool:
+    ) -> None:
+        if dp_volume.machine is None:
+            LOG.debug(
+                "The volume %s doesn't have a machine, skip detaching",
+                self.uuid,
+            )
+            return
+
         try:
             driver.detach_volume(dp_volume)
         except VolumeNotAttachedError:
@@ -1069,14 +1104,12 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
                 "The volume %s is already detached, do nothing",
                 self.uuid,
             )
-            return False
         else:
             LOG.info(
                 "The volume %s detached from the machine %s",
                 self.uuid,
                 dp_volume.machine,
             )
-            return True
 
     def _to_dp_volume(self) -> MachineVolume:
         """Convert the volume to the data plane."""
@@ -1098,23 +1131,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             project_id=self.project_id,
         )
 
-    def _lookup_dp_volume(self, pool: MetaPool) -> MachineVolume:
-        if self.uuid in pool.dp_volume_map:
-            return pool.dp_volume_map[self.uuid]
-        # Detached remote volumes are absent from domain inventory. The
-        # UUID lookup can also return a local disk, which is not a match.
-        if not self.storage_location:
-            raise ua_driver_exc.ResourceNotFound(resource=self)
-        try:
-            volume = pool.load_driver().get_volume(self.uuid)
-        except VolumeNotFoundError as error:
-            raise ua_driver_exc.ResourceNotFound(resource=self) from error
-        if not volume.storage_location:
-            raise ua_driver_exc.ResourceNotFound(resource=self)
-        return volume
-
     def _existing_dp_volume(self, pool: MetaPool) -> MachineVolume:
-        volume = self._lookup_dp_volume(pool)
+        volume = pool.dp_volume_map[self.uuid]
         volume.storage_location = self.storage_location
         volume.storage_policy = self.storage_policy
         return volume
@@ -1173,7 +1191,6 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             "storage_pool",
             "storage_location",
             "storage_policy",
-            "size",
             "project_id",
         }
 
@@ -1217,7 +1234,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
                 machine=self.machine,
                 project_id=self.project_id,
             )
-            self._create_volume(driver, dp_volume)
+            self._create_volume(pool, driver, dp_volume)
             if storage_pool is not None:
                 storage_pool.allocate_capacity(self.size)
             # Only pin the pool on the meta model once creation actually
@@ -1229,8 +1246,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         self._from_dp_volume(dp_volume)
 
-        # A partial inventory entry cannot confirm the object is ready.
-        if self.machine is None or dp_volume.size is None:
+        # The volume without machine, just create and exit.
+        if self.machine is None:
             return
 
         # Don't attach volumes if they belongs to a machine
@@ -1243,26 +1260,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self._is_root_volume():
             return
 
-        try:
-            attached = self._attach_volume(driver, dp_volume)
-        except (OSError, subprocess.CalledProcessError, RuntimeError):
-            if not self.storage_location:
-                raise
-            self._recover_attachment(pool, None)
-        else:
-            if not attached and self.storage_location:
-                pool.dp_volume_map.pop(self.uuid, None)
-                self.restore_from_dp(pool)
-
-    def _recover_attachment(
-        self, pool: MetaPool, confirmed_machine: tp.Optional[sys_uuid.UUID]
-    ) -> None:
-        # If readback also fails, retain the last confirmed assignment.
-        LOG.exception("Unable to change attachment of %s", self.uuid)
-        pool.dp_volume_map.pop(self.uuid, None)
-        self.machine = confirmed_machine
-        self.restore_from_dp(pool)
-        self.status = VolumeStatus.ERROR.value
+        self._attach_volume(pool, driver, dp_volume)
 
     def restore_from_dp(self, pool: tp.Optional[MetaPool]) -> None:
         """Load the pool information."""
@@ -1270,32 +1268,30 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if pool is None:
             raise ValueError(f"The pool is not provided for volume {self.uuid}")
 
-        try:
-            dp_volume = self._lookup_dp_volume(pool)
-        except OSError:
-            # Keep the resource visible while its MDS is unavailable.
-            LOG.exception("Unable to restore remote volume %s", self.uuid)
-            self.status = VolumeStatus.ERROR.value
-            return
+        if self.uuid not in pool.dp_volume_map:
+            raise ua_driver_exc.ResourceNotFound(resource=self)
+
+        dp_volume = pool.dp_volume_map[self.uuid]
         self._from_dp_volume(dp_volume)
 
     def delete_from_dp(self, pool: MetaPool) -> None:
         """Delete the resource from the data plane."""
-        dp_volume = self._existing_dp_volume(pool)
+        if self.uuid not in pool.dp_volume_map:
+            raise ua_driver_exc.ResourceNotFound(resource=self)
+
         driver: AbstractPoolDriver = pool.load_driver()
-        if dp_volume.machine is not None:
-            self._detach_volume(driver, dp_volume)
-        driver.delete_volume(dp_volume)
-        LOG.info("The volume %s deleted", self.uuid)
+        dp_volume = self._existing_dp_volume(pool)
+        self._detach_volume(pool, driver, dp_volume)
+        self._delete_volume(pool, driver, dp_volume)
 
     def update_on_dp(self, pool: MetaPool) -> None:
         """Update the resource on the data plane."""
-        dp_volume = self._existing_dp_volume(pool)
-        if dp_volume.size is None:
-            self._from_dp_volume(dp_volume)
-            return
+        if self.uuid not in pool.dp_volume_map:
+            raise ua_driver_exc.ResourceNotFound(resource=self)
+
         driver: AbstractPoolDriver = pool.load_driver()
-        fallback_machine = dp_volume.machine
+        dp_volume = self._existing_dp_volume(pool)
+        machine = dp_volume.machine
         unknown_action = True
 
         # A resize must charge the actual pool. Never infer an existing
@@ -1350,44 +1346,18 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         # Attachments
         if self.machine != dp_volume.machine:
             unknown_action = False
-            try:
-                if fallback_machine is not None:
-                    if self._detach_volume(driver, dp_volume):
-                        fallback_machine = None
-                    elif driver.reports_volume_machine:
-                        # "Not attached" can also mean libvirt refused the
-                        # operation. Only move a disk confirmed to be free.
-                        current = driver.get_volume(self.uuid)
-                        if current.machine is not None or self.machine is None:
-                            self._from_dp_volume(current)
-                            pool.dp_volume_map[self.uuid] = current
-                            return
-                        fallback_machine = None
-                if fallback_machine is None and self.machine is not None:
-                    # Do not publish a requested assignment before confirmation.
-                    target = copy.deepcopy(dp_volume)
-                    target.machine = self.machine
-                    if self._attach_volume(driver, target):
-                        fallback_machine = self.machine
-            except (OSError, subprocess.CalledProcessError, RuntimeError):
-                if not self.storage_location:
-                    raise
-                self._recover_attachment(pool, fallback_machine)
-                return
+            self._actualize_attachment(pool, dp_volume)
 
         # TODO(akremenetsky): Add image actualization for volumes
 
         if unknown_action:
             LOG.error("Unknown volume action")
 
-        observed = driver.get_volume(self.uuid)
-        if observed.machine is None and not driver.reports_volume_machine:
-            observed.machine = fallback_machine
-            # Storage-only drivers cannot report the domain disk order.
-            if fallback_machine is not None and fallback_machine == dp_volume.machine:
-                observed.index = dp_volume.index
-        self._from_dp_volume(observed)
-        pool.dp_volume_map[self.uuid] = observed
+        dp_volume = driver.get_volume(self.uuid)
+        self._from_dp_volume(dp_volume)
+
+        # Not all drivers support machine field on `get` operation
+        self.machine = machine
 
 
 @dataclasses.dataclass
@@ -1914,15 +1884,6 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
 
 
 class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
-    def finalize(self) -> None:
-        super().finalize()
-        for pool in self._coordinator_storage["pool"].values():
-            if isinstance(pool.driver_spec, ExordosLocalHyperDriverSpec):
-                try:
-                    pool.load_driver().reconcile_vhosts()
-                except Exception:
-                    LOG.exception("Unable to reconcile vhosts for pool %s", pool.uuid)
-
     # Order matters
     __model_map__ = {
         "pool": MetaPool,

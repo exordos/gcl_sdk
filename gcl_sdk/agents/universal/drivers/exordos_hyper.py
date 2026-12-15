@@ -14,7 +14,6 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-import errno
 import logging
 import operator
 import os
@@ -198,71 +197,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             time.sleep(SOCKET_WAIT_INTERVAL)
 
-    def _enabled_or_running_vhosts(self) -> set[sys_uuid.UUID]:
-        # A stopped but enabled instance would come back after reboot.
-        volumes = set()
-        for command, states in (
-            ("list-units", "active,activating,reloading"),
-            ("list-unit-files", "enabled,enabled-runtime"),
-        ):
-            result = subprocess.run(
-                [
-                    "systemctl",
-                    command,
-                    "--no-legend",
-                    "--no-pager",
-                    "--plain",
-                    "--full",
-                    f"--state={states}",
-                    VHOST_UNIT_TEMPLATE.format("*") + ".service",
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            for line in result.stdout.splitlines():
-                if not line.strip():
-                    continue
-                unit = line.split()[0]
-                try:
-                    uid = sys_uuid.UUID(unit.partition("@")[2].removesuffix(".service"))
-                except ValueError:
-                    continue
-                if unit == f"{self._vhost_unit(uid)}.service":
-                    volumes.add(uid)
-        return volumes
-
-    def reconcile_vhosts(self) -> None:
-        """Retire unused backends after all VM and disk operations."""
-        if self._dry_run:
-            return
-        candidates = self._enabled_or_running_vhosts()
-        if not candidates:
-            return
-        owners = self._volume_owners(self._domains_with_xml())
-        for uid in candidates.difference(owners):
-            try:
-                # Only manage instances with a local RawStor location.
-                # _stop_vhost checks both XML views again before disabling.
-                if self._read_remote_location(uid) is not None:
-                    self._stop_vhost(uid)
-            except (OSError, subprocess.CalledProcessError, libvirt.libvirtError):
-                LOG.exception("Unable to stop unused RawStor vhost %s", uid)
-
     def _stop_vhost(self, volume_uuid: sys_uuid.UUID) -> None:
-        # Even a successful hot-unplug request can complete asynchronously.
-        # Check all domains, including the next boot configuration, before
-        # disabling a backend on detach, delete or a cleanup retry.
-        for domain, xml in self._domains_with_xml():
-            if self._find_rawstor_disk(xml, volume_uuid) is not None:
-                raise OSError(errno.EBUSY, f"RawStor disk {volume_uuid} is attached")
-            if domain.isPersistent():
-                config = ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE))
-                if self._find_rawstor_disk(config, volume_uuid) is not None:
-                    raise OSError(
-                        errno.EBUSY, f"RawStor disk {volume_uuid} is configured"
-                    )
-
         self._vhost_refreshed_sizes.pop(volume_uuid, None)
         # `disable --now` on a unit that was never enabled is a no-op
         # (exit 0), so a nonzero exit here is a real failure to stop the
@@ -285,6 +220,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             subprocess.check_call(
                 ["systemctl", "disable", "--now", self._vhost_unit(volume_uuid)]
             )
+        self._remove_remote_location_drop_in(volume_uuid)
 
     def _find_rawstor_disk(
         self, domain: ET.Element, volume_uuid: sys_uuid.UUID
@@ -297,16 +233,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             if source is not None and source.get("path") == socket_path:
                 return disk
         return None
-
-    def _volume_owners(self, domains):
-        # A partial detach can leave only the next-boot definition. Keep
-        # its owner visible for retries, preferring live disk positions.
-        configs = [
-            (domain, ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE)))
-            for domain, _ in domains
-            if domain.isPersistent()
-        ]
-        return self._rawstor_attachments([*configs, *domains])
 
     def _rawstor_attachments(
         self,
@@ -387,21 +313,13 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         but its address is only recorded in the per-instance vhost drop-in
         `_start_vhost` wrote for it.
         """
-        attachments = self._volume_owners(domains)
+        attachments = self._rawstor_attachments(domains)
         volumes = []
         for volume_uuid, (domain, idx) in attachments.items():
             address = self._read_remote_location(volume_uuid)
             if address is None:
                 continue
 
-            volume = pool_base.MachineVolume(
-                uuid=volume_uuid,
-                machine=sys_uuid.UUID(domain.UUIDString()),
-                name=str(volume_uuid),
-                project_id=self._project_from_location(address),
-                index=idx,
-                storage_location=address,
-            )
             try:
                 spec = (
                     _rawstor_module()
@@ -410,15 +328,22 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             except FileNotFoundError:
                 continue
-            except OSError:
-                # Libvirt still owns the attachment. Leave size unknown until
-                # the next inventory pass can read the remote object.
-                LOG.exception("Unable to read RawStor volume %s", volume_uuid)
-                volume.status = pool_base.VolumeStatus.ERROR.value
-            else:
-                volume.size = self._observe_rawstor_size(volume_uuid, spec)
-                volume.status = pool_base.VolumeStatus.ACTIVE.value
-            volumes.append(volume)
+
+            machine_uuid = (
+                None if domain is None else sys_uuid.UUID(domain.UUIDString())
+            )
+            volumes.append(
+                pool_base.MachineVolume(
+                    uuid=volume_uuid,
+                    machine=machine_uuid,
+                    name=str(volume_uuid),
+                    project_id=self._project_from_location(address),
+                    size=self._observe_rawstor_size(volume_uuid, spec),  # in GB
+                    index=idx if idx is not None else libvirt_driver.MAX_VOLUME_INDEX,
+                    status=pool_base.VolumeStatus.ACTIVE.value,
+                    storage_location=address,
+                )
+            )
 
         return volumes
 
@@ -559,7 +484,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
 
     def get_volume(self, volume: sys_uuid.UUID) -> pool_base.MachineVolume:
         domains = self._domains_with_xml()
-        attachments = self._volume_owners(domains)
+        attachments = self._rawstor_attachments(domains)
 
         # RawStor-backed only ever means scheduled onto a remote
         # StorageCluster (see _list_rawstor_volumes) - this hypervisor has
@@ -628,7 +553,8 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
 
     @libvirt_driver.dry_run_decorator()
     def delete_volume(self, volume: pool_base.MachineVolume) -> None:
-        if not volume.storage_location:
+        address = self._rawstor_address(volume)
+        if address is None:
             return super().delete_volume(volume)
 
         # The vhost-user backend is an attachment of the volume: don't
@@ -638,7 +564,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         # all) is a no-op - but a real failure to stop it must abort the
         # delete rather than orphan an enabled unit.
         self._stop_vhost(volume.uuid)
-        self._remove_remote_location_drop_in(volume.uuid)
 
         LOG.debug("The rawstor volume %s has been deleted", volume.uuid)
 
@@ -667,6 +592,8 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             )
 
         domain = self._ensure_shared_memory(domain, domain_xml)
+        self._start_vhost(volume.uuid, storage_location=address)
+
         devices = len(domain_element.findall(".//devices/disk"))
         device_name = "vd" + chr(ord("a") + devices)
         disk_xml = libvirt_driver.XMLLibvirtInstance.vhostuser_disk_xml(
@@ -676,9 +603,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         flags = libvirt.VIR_DOMAIN_AFFECT_CONFIG
         if domain.isActive():
             flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
-
-        self._start_vhost(volume.uuid, storage_location=address)
-
         try:
             domain.attachDeviceFlags(disk_xml, flags)
         except libvirt.libvirtError as e:
@@ -686,7 +610,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 raise pool_base.VolumeAlreadyAttachedError(
                     volume=volume.uuid, machine=volume.machine
                 )
-            raise RuntimeError(f"Unable to attach RawStor volume {volume.uuid}") from e
+            raise
 
     @libvirt_driver.dry_run_decorator()
     def detach_volume(self, volume: pool_base.MachineVolume) -> None:
@@ -694,7 +618,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         if volume.machine is None:
             raise ValueError("Cannot detach volume without machine")
 
-        if not volume.storage_location:
+        if self._rawstor_address(volume) is None:
             return super().detach_volume(volume)
 
         try:
@@ -704,24 +628,16 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 raise pool_base.MachineNotFoundError(machine=volume.machine)
             raise
 
-        flags = 0
-        disk = None
-        if domain.isActive():
-            disk = self._find_rawstor_disk(ET.fromstring(domain.XMLDesc()), volume.uuid)
-            if disk is not None:
-                flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
-        if domain.isPersistent():
-            config = ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE))
-            configured = self._find_rawstor_disk(config, volume.uuid)
-            if configured is not None:
-                flags |= libvirt.VIR_DOMAIN_AFFECT_CONFIG
-                if disk is None:
-                    disk = configured
+        domain_element = ET.fromstring(domain.XMLDesc())
+        disk = self._find_rawstor_disk(domain_element, volume.uuid)
         if disk is None:
             raise pool_base.VolumeNotAttachedError(
                 volume=volume.uuid, machine=volume.machine
             )
 
+        flags = libvirt.VIR_DOMAIN_AFFECT_CONFIG
+        if domain.isActive():
+            flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
         try:
             domain.detachDeviceFlags(ET.tostring(disk, "unicode"), flags)
         except libvirt.libvirtError as e:
@@ -729,7 +645,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 raise pool_base.VolumeNotAttachedError(
                     volume=volume.uuid, machine=volume.machine
                 )
-            raise RuntimeError(f"Unable to detach RawStor volume {volume.uuid}") from e
+            raise
 
         self._stop_vhost(volume.uuid)
 
