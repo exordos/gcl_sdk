@@ -10,6 +10,7 @@ import http.server
 import io
 import json
 import shutil
+import sys
 import tarfile
 import threading
 import uuid
@@ -22,13 +23,20 @@ TOKEN = 'Bearer private-"quoted"-\\token'
 
 
 @pytest.fixture
-def server():
+def server(request):
     archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+    asset_size = getattr(request, "param", 0)
+    with tarfile.open(
+        fileobj=archive, mode="w:gz", compresslevel=0 if asset_size else 9
+    ) as tar:
         info = tarfile.TarInfo("index.html")
         content = b"<title>Clock</title>"
         info.size = len(content)
         tar.addfile(info, io.BytesIO(content))
+        if asset_size:
+            info = tarfile.TarInfo("asset.bin")
+            info.size = asset_size
+            tar.addfile(info, io.BytesIO(b"a" * asset_size))
     seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -234,3 +242,136 @@ def test_route_headers_are_download_only(downloader, preceding_kind):
     config = lb._gen_file_content_l7(rendered, {})
     assert TOKEN not in config
     assert "Authorization" not in config
+
+
+@pytest.fixture
+def pipeline(downloader, monkeypatch):
+    """Run real children with bounded waits so a regression fails, not hangs."""
+    run = lb_driver.subprocess.Popen
+    children = []
+    scripts = {}
+    stderr_files = []
+
+    def start(args, **kwargs):
+        kind = "wget" if args[0] == "wget" else "tar"
+        if kind in scripts:
+            args = (sys.executable, "-c", scripts[kind], *args)
+        child = run(args, **kwargs)
+        wait = child.wait
+        monkeypatch.setattr(child, "wait", lambda timeout=5: wait(timeout=timeout))
+        children.append(child)
+        stderr_files.append(kwargs["stderr"])
+        return child
+
+    monkeypatch.setattr(lb_driver.subprocess, "Popen", start)
+    yield scripts, children, stderr_files
+    for child in children:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+        for stream in (child.stdout, child.stderr):
+            if stream is not None:
+                stream.close()
+
+
+@pytest.mark.parametrize("headers", [None, {"Authorization": TOKEN}])
+def test_download_drains_large_stderr(server, downloader, pipeline, headers):
+    base, _ = server
+    lb, target, _ = downloader
+    scripts, children, errors = pipeline
+    # Both processes exceed pipe capacity before moving any archive bytes.
+    scripts["wget"] = (
+        "import os, sys; os.write(2, b'w' * 1048576); "
+        "os.execvp(sys.argv[1], sys.argv[1:])"
+    )
+    scripts["tar"] = (
+        "import os, sys; os.write(2, b't' * 1048576); os.execvp('tar', sys.argv[4:])"
+    )
+    url = base + ("/private.tar.gz" if headers else "/public.tar.gz")
+
+    assert lb._download_url("site", url, headers) is True
+    assert (target / "site" / "index.html").read_text() == "<title>Clock</title>"
+    assert not (target.parent / "staging" / "site").exists()
+    assert all(child.returncode == 0 for child in children)
+    assert children[0].stdout.closed
+    assert all(stream.closed for stream in errors)
+
+
+def test_tar_failure_stops_and_reaps_downloader(downloader, pipeline):
+    lb, target, _ = downloader
+    scripts, children, errors = pipeline
+    scripts["wget"] = "import time; time.sleep(60)"
+    scripts["tar"] = (
+        "import os; os.write(2, b'x' * 1048576 + b'tar failed'); raise SystemExit(2)"
+    )
+
+    result = lb._download_url("site", "https://example.com/site.tar.gz")
+
+    assert "tar(2):" in result
+    assert result.endswith("tar failed")
+    assert len(result) < 8300
+    assert all(child.returncode is not None for child in children)
+    assert children[0].returncode < 0
+    assert children[0].stdout.closed
+    assert all(stream.closed for stream in errors)
+    assert not (target / "site").exists()
+    assert "site" not in lb._download_dirs
+
+
+def test_wget_failure_reports_bounded_tail(downloader, pipeline):
+    lb, target, _ = downloader
+    scripts, children, _ = pipeline
+    scripts["wget"] = (
+        "import os; os.write(2, b'x' * 1048576 + b'wget failed'); raise SystemExit(8)"
+    )
+    scripts["tar"] = "import sys; sys.stdin.buffer.read()"
+    site = target / "site"
+    site.mkdir()
+    (site / "index.html").write_text("old site")
+
+    result = lb._download_url("site", "https://example.com/site.tar.gz")
+
+    assert result.startswith("wget(8):")
+    assert "wget failed" in result
+    assert len(result) < 8300
+    assert all(child.returncode is not None for child in children)
+    assert (site / "index.html").read_text() == "old site"
+    assert "site" not in lb._download_dirs
+
+
+def test_tar_spawn_failure_reaps_downloader(downloader, pipeline, monkeypatch):
+    lb, _, _ = downloader
+    scripts, children, errors = pipeline
+    scripts["wget"] = "import time; time.sleep(60)"
+    start = lb_driver.subprocess.Popen
+
+    def fail_tar(args, **kwargs):
+        if args[0] == "sudo":
+            raise OSError("cannot start tar")
+        return start(args, **kwargs)
+
+    monkeypatch.setattr(lb_driver.subprocess, "Popen", fail_tar)
+    with pytest.raises(OSError, match="cannot start tar"):
+        lb._download_url("site", "https://example.com/site.tar.gz")
+
+    assert len(children) == 1
+    assert children[0].returncode is not None
+    assert children[0].stdout.closed
+    assert all(stream.closed for stream in errors)
+
+
+@pytest.mark.parametrize("server", [96 * 1024 * 1024], indirect=True)
+def test_large_archive_is_promoted(server, downloader, pipeline):
+    base, _ = server
+    lb, target, _ = downloader
+    url = base + "/large.tar.gz"
+
+    assert lb._download_url("site", url) is True
+    assert (target / "site" / "index.html").read_text() == "<title>Clock</title>"
+    asset = target / "site" / "asset.bin"
+    assert asset.stat().st_size == 96 * 1024 * 1024
+    with asset.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            assert chunk == b"a" * len(chunk)
+    assert not (target.parent / "staging" / "site").exists()
+    assert lb._download_dirs["site"] == url
