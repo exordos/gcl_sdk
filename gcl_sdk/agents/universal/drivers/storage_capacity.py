@@ -18,11 +18,29 @@
 import pathlib
 from urllib import parse
 
+from restalchemy.dm import filters as dm_filters
+
 from gcl_sdk.agents.universal.drivers import rawstor_specs
 
 OST_BACKING_ROOTS = ("/var/lib/rawstor/ost", "/data", "/srv/rawstor", "/mnt/rawstor")
 
 DOMAIN_DEPTH = {"dc": 1, "row": 2, "rack": 3, "server": 4}
+
+
+def volume_resource_filter(pool_ids):
+    """Match attachments and object jobs sharing the candidate pools' budget."""
+    if not pool_ids:
+        raise ValueError("Expected at least one storage pool")
+    # JSONFields supports scalar comparisons, not IN.
+    return dm_filters.AND(
+        {"kind": dm_filters.In(("pool_volume", "storage_volume"))},
+        dm_filters.OR(
+            *(
+                {"value": dm_filters.JSONFields({"storage_pool": str(pool_id)})}
+                for pool_id in pool_ids
+            )
+        ),
+    )
 
 
 def validate_ost_configuration(location, bind_address):

@@ -234,19 +234,20 @@ def test_native_ost_launch_from_reconciled_config(node, monkeypatch, tmp_path, b
 
     monkeypatch.setattr(module.subprocess, "run", system_command)
     try:
+        import rawstor
+
+        model.dump_to_dp()
         deadline = time.monotonic() + 10
         while True:
             try:
-                model.dump_to_dp()
-                break
+                if rawstor.Location(model.driver_spec.endpoint).info().total > 0:
+                    break
             except OSError:
-                assert not processes or processes[0].poll() is None
-                assert time.monotonic() < deadline
-                time.sleep(0.02)
+                pass
+            assert not processes or processes[0].poll() is None
+            assert time.monotonic() < deadline, "OST did not report positive capacity"
+            time.sleep(0.02)
         assert model.status == "ACTIVE"
-        import rawstor
-
-        assert rawstor.Location(model.driver_spec.endpoint).info().total > 0
         if backing == "zfs":
             target = rawstor.Location(model.driver_spec.endpoint).create(
                 size=8 << 20, width=1

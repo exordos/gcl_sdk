@@ -40,22 +40,15 @@ def object_job():
     return job, cluster, bindings, target, state
 
 
-def test_core_creates_account_and_object_idempotently(object_job):
+def test_core_creates_object_idempotently(object_job):
     job, cluster, bindings, target, state = object_job
     job.dump_to_dp(cluster)
-    bindings.Location.return_value.create_account.assert_called_once_with(
-        str(job.project_id)
-    )
+    bindings.Location.assert_not_called()
     bindings.Target.assert_called_with(f"mds://{job.project_id}@core:7776/{job.uuid}")
     target.create.assert_called_once_with(
         size=8 << 30, width=2, chunk_size=1 << 30, failure_domain="server"
     )
-    bindings.Location.return_value.create_account.side_effect = FileExistsError()
     job.dump_to_dp(cluster)
-    assert bindings.Location.return_value.create_account.call_args_list == [
-        mock.call(str(job.project_id)),
-        mock.call(str(job.project_id)),
-    ]
     assert target.create.call_count == 1
     assert job.status == "ACTIVE"
 

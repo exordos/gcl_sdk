@@ -89,12 +89,9 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         """
         if not volume.storage_location:
             return None
-        account = sys_uuid.UUID(str(volume.project_id))
-        if account.int == 0:
-            raise ValueError("RawStor requires a non-nil project_id as account")
         uri = parse.urlsplit(volume.storage_location)
         endpoint = uri.netloc.rsplit("@", 1)[-1]
-        return parse.urlunsplit(uri._replace(netloc=f"{account}@{endpoint}"))
+        return parse.urlunsplit(uri._replace(netloc=f"{volume.project_id}@{endpoint}"))
 
     def _project_from_location(self, address: str) -> sys_uuid.UUID:
         account = parse.urlsplit(address).username or _rawstor_module().DEFAULT_ACCOUNT

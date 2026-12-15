@@ -49,7 +49,7 @@ accounting for mirrors, failure domains and pending disks. Unreachable OSTs and 
 contribute zero available space. MDS remains the final allocation authority.
 
 `MachineVolume.storage_policy` carries the assigned pool UUID, mirror count,
-failure domain through reconciliation. The Core agent creates accounts and
+failure domain through reconciliation. The Core agent creates
 objects through `storage_volume` resources, using a fixed 1 GiB chunk size.
 The hypervisor waits for the object and only manages its vhost attachment. Remote disks do not consume the
 hypervisor's local qcow2 budget. Implicit local pools and new disk requests
@@ -84,8 +84,8 @@ filesystem growth remain separate operations.
 
 ## Integration tests
 
-The integration uses bindings `0.3.7` from
-[RawStor v0.3.7](https://github.com/rawstor/librawstor/releases/tag/v0.3.7).
+The integration uses bindings `0.3.8` from
+[RawStor v0.3.8](https://github.com/rawstor/librawstor/releases/tag/v0.3.8).
 Use native packages and bindings from the same build.
 
 Set `RAWSTOR_TEST_MDS`, `RAWSTOR_TEST_OST` and `RAWSTOR_TEST_VHOST` to daemon paths
@@ -96,26 +96,21 @@ native node test as root to exercise a ZFS backend.
 
 ## Project ownership
 
-Exordos maps each non-nil `project_id` to the same RawStor account UUID.
-Creating a disk registers its account in the MDS idempotently, then creates the
-object through `mds://PROJECT_UUID@host:port/OBJECT_UUID`. Direct OST and file
-backends record the same owner without an MDS registry. The vhost drop-in
-retains the account-qualified location; discovery and retry after an agent
-restart restore the original project from it. Nil project UUIDs are rejected
-because RawStor reserves nil for unfiltered listings rather than ownership.
+Exordos uses the project UUID, including the nil UUID, as the account in
+`mds://PROJECT_UUID@host:port/OBJECT_UUID`. The vhost drop-in preserves it
+for discovery after restart. PKI handles provisioning without MDS registration.
+Capacity and deletion checks use unfiltered `Location.objects()` across projects.
+Upgrade clients, bindings, MDS, OST and vhost together to 0.3.8.
 
-Capacity and deletion guards use unfiltered `Location.objects()` inventories
-covering every account. The previous iterable `Location` API is no longer
-available. Removing a disk does not remove its account: RawStor account removal
-is cascading, and could delete other disks and versions of that project.
-This integration runs RawStor in explicit insecure mode; account UUIDs record
-ownership and filter listings, without authenticating callers.
-
-This build changes the handshake, wire frames and on-disk account metadata.
-Clients, bindings, MDS, OST and vhost must use the same compatible build. MDS
-rejects a database created before accounts, and RawStor provides no migration.
-Recreate disposable development storage instead of mixing the old and new
-formats; package updates do not convert or erase existing data.
+Before downgrading, stop new nil-project disk requests. Use the compatible
+agent to detach every nil-project disk and finish any pending volume removals.
+Verify that each disk is absent from both live and persistent domain XML
+and that its vhost unit is inactive and disabled. Older agents reject detach
+and deletion for the nil UUID. Keep a compatible agent on each hypervisor that hosts a nil-project
+disk or retains its vhost configuration, including detached disks. Use a
+compatible agent on every destination hypervisor before reattachment.
+Only downgrade a host after removing its nil-project disks and cleaning up
+their local vhost units and drop-ins.
 
 ## Transport mode
 

@@ -15,6 +15,8 @@
 #    under the License.
 import uuid
 
+from restalchemy.dm import filters as dm_filters
+
 from gcl_sdk.agents.universal.drivers import storage_capacity as capacity
 
 GIB = 1 << 30
@@ -77,3 +79,15 @@ def test_default_policies_have_stable_identity_and_distinct_replication():
         ("COLD", True, 1),
         ("COLD", False, 2),
     }
+
+
+def test_volume_resource_filter_includes_both_kinds_and_all_pools():
+    pools = [uuid.uuid4(), uuid.uuid4()]
+    expression = capacity.volume_resource_filter(pools)
+    assert isinstance(expression, dm_filters.AND)
+    kinds, matches = expression.clauses
+    assert isinstance(matches, dm_filters.OR)
+    assert set(kinds["kind"].value) == {"pool_volume", "storage_volume"}
+    assert [
+        clause["value"].value["storage_pool"].value for clause in matches.clauses
+    ] == [str(pool) for pool in pools]

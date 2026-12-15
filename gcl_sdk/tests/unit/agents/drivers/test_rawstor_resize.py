@@ -129,10 +129,6 @@ def test_live_resize_preserves_data_and_notifies_qemu():
             target = f"mds://{account}@127.0.0.1:{mp}/{uuid.uuid4()}"
             for _ in range(100):
                 try:
-                    try:
-                        rawstor.Location(endpoint).create_account(str(account))
-                    except FileExistsError:
-                        pass
                     rawstor.Target(target).create(
                         size=2 << 30, width=1, chunk_size=1 << 30, failure_domain="ost"
                     )
