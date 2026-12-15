@@ -1122,6 +1122,52 @@ class TestUniversalBuilderService:
             sys_uuid.uuid5(WatcherDummyInstance.NAMESPACE, "tracked")
         ]
 
+    def test_instance_update_removes_all_tracked_resources(self, tracked_watcher):
+        svc = DummyBuilderWithTrackedDerivatives(instance_model=WatcherDummyInstance)
+        svc.gate = False
+        assert self._outdated_tracked_count() == 1
+
+        with (
+            mock.patch.object(
+                svc, "_get_updated_instances", return_value=[tracked_watcher]
+            ),
+            mock.patch.object(
+                tracked_watcher, "get_tracked_resources", return_value=()
+            ),
+        ):
+            svc._iteration()
+
+        assert svc.post_update_called
+        assert ua_models.PlainTrackedResource.objects.get_all() == []
+        assert self._outdated_tracked_count() == 0
+
+    def test_tracked_change_can_replace_its_own_subscription(self, tracked_watcher):
+        svc = DummyBuilderWithTrackedDerivatives(instance_model=WatcherDummyInstance)
+        replacement = TrackedDummyInstance(uuid=sys_uuid.uuid4(), name="replacement")
+        replacement.to_ua_resource().save()
+        assert self._outdated_tracked_count() == 1
+
+        def change_subscription(instance, tracked_instances):
+            instance.tracked_uuid = replacement.uuid
+
+        with mock.patch.object(
+            svc,
+            "actualize_instance_with_outdated_tracked",
+            side_effect=change_subscription,
+        ):
+            svc._iteration()
+
+        subscriptions = ua_models.PlainTrackedResource.objects.get_all()
+        replacement_ri = ua_models.RI(replacement.get_resource_kind(), replacement.uuid)
+        assert [subscription.target for subscription in subscriptions] == [
+            replacement_ri.res_internal_uuid
+        ]
+        assert self._derivative_names() == {"tracked-new"}
+        outdated = ua_models.OutdatedTrackedResource.objects.get_all()
+        assert [event.tracked_resource.target_ri for event in outdated] == [
+            replacement_ri
+        ]
+
     def test_tracked_change_skipped_until_gate_is_open(self, tracked_watcher):
         svc = DummyBuilderWithTrackedDerivatives(instance_model=WatcherDummyInstance)
         svc.gate = False

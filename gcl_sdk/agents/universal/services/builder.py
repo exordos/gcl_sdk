@@ -529,9 +529,10 @@ class UniversalBuilderService(
             LOG.debug("Tracked resource %s added", tracked_instance.uuid)
 
         # Remove outdated tracked resources
-        for tracked in current_tracked.keys() - target_tracked:
-            tracked.tracked_resource.delete()
-            LOG.debug("Tracked resource %s removed", tracked.uuid)
+        for target in current_tracked.keys() - target_tracked:
+            tracked_instance = current_tracked[target]
+            tracked_instance.delete()
+            LOG.debug("Tracked resource %s removed", tracked_instance.uuid)
 
     def _actualize_resource_hash_status(
         self,
@@ -990,7 +991,8 @@ class UniversalBuilderService(
             target_resources = ()
 
         # Actualize tracked instances
-        if tracked := self.get_tracked_instances_on_update(instance):
+        tracked = self.get_tracked_instances_on_update(instance)
+        if tracked or tracked_resources:
             self._actualize_tracked_resources(
                 instance,
                 tracked_resources,
@@ -1707,9 +1709,11 @@ class UniversalBuilderService(
                         new_tracked_ris,
                     )
 
-                    # Mark outdated resources as actualized
-                    for t in tracked_outdated:
-                        t.mark_as_actualized()
+                    # Acknowledge only subscriptions that still exist.
+                    for outdated_resource in tracked_outdated:
+                        tracked_ri = outdated_resource.tracked_resource.target_ri
+                        if tracked_ri in new_tracked_ris:
+                            outdated_resource.mark_as_actualized()
             except Exception:
                 LOG.exception(
                     "Error actualizing outdated tracked instance(%s) %s",
