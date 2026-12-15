@@ -161,11 +161,6 @@ class VolumeNotFoundError(exceptions.UniversalAgentException):
     volume: sys_uuid.UUID
 
 
-class VolumeCleanupPendingError(exceptions.UniversalAgentException):
-    __template__ = "Volume {volume} is detached but backend cleanup is pending."
-    volume: sys_uuid.UUID
-
-
 class VolumeAlreadyAttachedError(exceptions.UniversalAgentException):
     __template__ = "The volume {volume} is already attached to machine {machine}."
     volume: sys_uuid.UUID
@@ -1200,9 +1195,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             "project_id",
         }
 
-    def dump_to_dp(
-        self, pool: MetaPool, *, checkpoint: tp.Optional[tp.Callable[[], None]] = None
-    ) -> None:
+    def dump_to_dp(self, pool: MetaPool) -> None:
         """Create the volume to the data plane."""
         driver: AbstractPoolDriver = pool.load_driver()
 
@@ -1268,11 +1261,6 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self._is_root_volume():
             return
 
-        # Save the verified volume before enabling vhost. A crash before
-        # libvirt records the disk must not orphan the pending cleanup.
-        if self.storage_location and checkpoint is not None:
-            checkpoint()
-
         try:
             attached = self._attach_volume(pool, driver, dp_volume)
         except (OSError, subprocess.CalledProcessError, RuntimeError):
@@ -1302,9 +1290,6 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         try:
             dp_volume = self._lookup_dp_volume(pool)
-        except VolumeCleanupPendingError:
-            self._cleanup_pending(pool)
-            return
         except (OSError, subprocess.CalledProcessError):
             # Keep the resource visible so an unavailable MDS or a failed
             # local stop neither aborts inventory nor acknowledges deletion.
@@ -1322,19 +1307,6 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def update_on_dp(self, pool: MetaPool) -> None:
         """Update the resource on the data plane."""
-        try:
-            self._update_volume(pool)
-        except VolumeCleanupPendingError:
-            self._cleanup_pending(pool)
-
-    def _cleanup_pending(self, pool: MetaPool) -> None:
-        # Keep the fact visible and force the next lookup to retry cleanup.
-        LOG.exception("Backend cleanup pending for volume %s", self.uuid)
-        pool.dp_volume_map.pop(self.uuid, None)
-        self.machine = None
-        self.status = VolumeStatus.ERROR.value
-
-    def _update_volume(self, pool: MetaPool) -> None:
         dp_volume = self._existing_dp_volume(pool)
         if dp_volume.size is None and dp_volume.status == VolumeStatus.ERROR.value:
             self._from_dp_volume(dp_volume)
@@ -1744,13 +1716,7 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
             "name",
         }
 
-    def dump_to_dp(
-        self,
-        pool: MetaPool,
-        volumes: tp.Collection[MetaVolume],
-        *,
-        checkpoint: tp.Optional[tp.Callable[[], None]] = None,
-    ) -> None:
+    def dump_to_dp(self, pool: MetaPool, volumes: tp.Collection[MetaVolume]) -> None:
         """Create the machine in the pool."""
         driver: AbstractPoolDriver = pool.load_driver()
 
@@ -1808,10 +1774,6 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
         # we have only single flat network.
         ports = (self._port(),)
 
-        # Initial disks are staged in memory before the VM exists. Persist
-        # them and the machine together before any backend can be enabled.
-        if checkpoint is not None and any(v.storage_location for v in pool_volumes):
-            checkpoint()
         self._create_machine(driver, dp_machine, pool_volumes, ports)
         self._allocate_resources(pool, self.cores, self.ram)
 
@@ -1969,15 +1931,14 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
 
 
 class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
-    def _dump_new_resource(self, kind, meta_obj, deps):
-        if not isinstance(meta_obj, (MetaVolume, MetaMachine)):
-            return super()._dump_new_resource(kind, meta_obj, deps)
-
-        def checkpoint():
-            self._add_to_meta(kind, meta_obj)
-            self._storage.persist()
-
-        meta_obj.dump_to_dp(checkpoint=checkpoint, **deps)
+    def finalize(self) -> None:
+        super().finalize()
+        for pool in self._coordinator_storage["pool"].values():
+            if isinstance(pool.driver_spec, ExordosLocalHyperDriverSpec):
+                try:
+                    pool.load_driver().reconcile_vhosts()
+                except Exception:
+                    LOG.exception("Unable to reconcile vhosts for pool %s", pool.uuid)
 
     # Order matters
     __model_map__ = {

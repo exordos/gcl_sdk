@@ -18,7 +18,6 @@ import errno
 import logging
 import operator
 import os
-import pathlib
 import re
 import shutil
 import subprocess
@@ -174,9 +173,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
     ) -> None:
         if storage_location:
             self._write_remote_location_drop_in(volume_uuid, storage_location)
-            # Both initial domain definition and hotplug can fail after
-            # enabling the unit but before libvirt records the disk.
-            self._pending_detach(volume_uuid).touch()
 
         unit = self._vhost_unit(volume_uuid)
         try:
@@ -203,8 +199,56 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             time.sleep(SOCKET_WAIT_INTERVAL)
 
-    def _pending_detach(self, volume_uuid):
-        return pathlib.Path(self._vhost_drop_in_dir(volume_uuid)) / "detach-pending"
+    def _enabled_or_running_vhosts(self) -> set[sys_uuid.UUID]:
+        # A stopped but enabled instance would come back after reboot.
+        volumes = set()
+        for command, states in (
+            ("list-units", "active,activating,reloading"),
+            ("list-unit-files", "enabled,enabled-runtime"),
+        ):
+            result = subprocess.run(
+                [
+                    "systemctl",
+                    command,
+                    "--no-legend",
+                    "--no-pager",
+                    "--plain",
+                    "--full",
+                    f"--state={states}",
+                    VHOST_UNIT_TEMPLATE.format("*") + ".service",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for line in result.stdout.splitlines():
+                if not line.strip():
+                    continue
+                unit = line.split()[0]
+                try:
+                    uid = sys_uuid.UUID(unit.partition("@")[2].removesuffix(".service"))
+                except ValueError:
+                    continue
+                if unit == f"{self._vhost_unit(uid)}.service":
+                    volumes.add(uid)
+        return volumes
+
+    def reconcile_vhosts(self) -> None:
+        """Retire unused backends after all VM and disk operations."""
+        if self._dry_run:
+            return
+        candidates = self._enabled_or_running_vhosts()
+        if not candidates:
+            return
+        owners = self._volume_owners(self._domains_with_xml())
+        for uid in candidates.difference(owners):
+            try:
+                # Only manage instances with a local RawStor location.
+                # _stop_vhost checks both XML views again before disabling.
+                if self._read_remote_location(uid) is not None:
+                    self._stop_vhost(uid)
+            except (OSError, subprocess.CalledProcessError, libvirt.libvirtError):
+                LOG.exception("Unable to stop unused RawStor vhost %s", uid)
 
     def _stop_vhost(self, volume_uuid: sys_uuid.UUID) -> None:
         # Even a successful hot-unplug request can complete asynchronously.
@@ -242,8 +286,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             subprocess.check_call(
                 ["systemctl", "disable", "--now", self._vhost_unit(volume_uuid)]
             )
-        # A retained volume still needs its address for discovery and reattach.
-        self._pending_detach(volume_uuid).unlink(missing_ok=True)
 
     def _find_rawstor_disk(
         self, domain: ET.Element, volume_uuid: sys_uuid.UUID
@@ -416,15 +458,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             self._start_vhost(volume_uuid)
         super().start_machine(machine)
 
-    def _create_domain(self, domain_xml: str) -> libvirt.virDomain:
-        domain = super()._create_domain(domain_xml)
-        # Only retire cleanup intent for disks libvirt actually recorded.
-        root = ET.fromstring(domain.XMLDesc())
-        for uid in self._rawstor_attachments(((domain, root),)):
-            if self._find_rawstor_disk(root, uid) is not None:
-                self._pending_detach(uid).unlink(missing_ok=True)
-        return domain
-
     def _add_volumes_to_domain(
         self,
         domain: "libvirt_driver.XMLLibvirtInstance",
@@ -534,17 +567,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         # no rawstor backing store of its own.
         remote_address = self._read_remote_location(volume)
         if remote_address is not None:
-            if (
-                volume not in attachments
-                and self._pending_detach(volume).exists()
-                and not self._dry_run
-            ):
-                try:
-                    self._stop_vhost(volume)
-                except (OSError, subprocess.CalledProcessError) as error:
-                    # Do not let an absent or unreachable target hide a live
-                    # backend. Deletion must still fail until cleanup succeeds.
-                    raise pool_base.VolumeCleanupPendingError(volume=volume) from error
             target = _rawstor_module().Target(self._target_uri(volume, remote_address))
             try:
                 spec = target.spec()
@@ -668,8 +690,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             raise RuntimeError(f"Unable to attach RawStor volume {volume.uuid}") from e
 
-        self._pending_detach(volume.uuid).unlink(missing_ok=True)
-
     @libvirt_driver.dry_run_decorator()
     def detach_volume(self, volume: pool_base.MachineVolume) -> None:
         """Detach the volume."""
@@ -705,9 +725,6 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             )
 
         try:
-            # Persist the intent before libvirt can remove the attachment.
-            if self._read_remote_location(volume.uuid) is not None:
-                self._pending_detach(volume.uuid).touch()
             domain.detachDeviceFlags(ET.tostring(disk, "unicode"), flags)
         except libvirt.libvirtError as e:
             if e.get_error_code() == libvirt.VIR_ERR_OPERATION_INVALID:

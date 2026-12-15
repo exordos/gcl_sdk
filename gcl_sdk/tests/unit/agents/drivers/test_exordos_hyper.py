@@ -113,12 +113,20 @@ def _no_op_systemctl(monkeypatch):
         calls.append(cmd)
         return 0
 
+    def fake_run(cmd, **kwargs):
+        output = "loaded\n"
+        if cmd[1] in ("list-units", "list-unit-files"):
+            units = set()
+            for call in calls:
+                if call[1] == "enable":
+                    units.add(call[-1])
+                elif call[1] == "disable":
+                    units.discard(call[-1])
+            output = "".join(f"{unit}.service active\n" for unit in units)
+        return subprocess.CompletedProcess(cmd, 0, stdout=output)
+
     monkeypatch.setattr(subprocess, "check_call", fake_check_call)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout="loaded\n"),
-    )
+    monkeypatch.setattr(subprocess, "run", fake_run)
     return calls
 
 
@@ -556,7 +564,6 @@ class TestCreateMachine:
         driver.create_volume(root_vol)
 
         driver.create_machine(machine, [root_vol], [])
-        assert not driver._pending_detach(root_vol.uuid).exists()
 
         domain = driver._client.lookupByUUIDString(str(machine.uuid))
         memory_backing = ET.fromstring(domain.XMLDesc()).find("memoryBacking")
@@ -1079,7 +1086,6 @@ def test_hotplug_upgrades_only_stopped_legacy_domains(
         domain.attachDeviceFlags.assert_not_called()
         return
     driver.attach_volume(volume)
-    assert not driver._pending_detach(volume.uuid).exists()
     flags = domain.attachDeviceFlags.call_args.args[1]
     assert flags == (
         exordos_hyper.libvirt.VIR_DOMAIN_AFFECT_CONFIG
@@ -1243,7 +1249,7 @@ def test_failed_vhost_stop_retries_after_inventory_refresh(
             meta.update_on_dp(pool)
             assert meta.status == "ERROR"
             assert meta.machine is None
-            failed.assert_called_with(disable)
+            failed.assert_any_call(disable)
     domain.detachDeviceFlags.assert_called_once()
     assert driver._read_remote_location(volume.uuid)
 
@@ -1253,12 +1259,13 @@ def test_failed_vhost_stop_retries_after_inventory_refresh(
     pool.load_driver.return_value = restarted
     pool.dp_volume_map = {v.uuid: v for v in restarted.list_volumes()}
     assert not pool.dp_volume_map
+    calls.append(["systemctl", "enable", "--now", driver._vhost_unit(volume.uuid)])
     with mock.patch.object(
         subprocess, "check_call", side_effect=subprocess.CalledProcessError(1, disable)
     ) as failed:
-        meta.restore_from_dp(pool)
-        assert meta.status == "ERROR"
+        restarted.reconcile_vhosts()
         failed.assert_called_once_with(disable)
+    restarted.reconcile_vhosts()
     meta.restore_from_dp(pool)
     assert meta.status == "ACTIVE"
     assert calls.count(disable) == 1
@@ -1302,14 +1309,15 @@ def test_rejected_attach_retries_vhost_cleanup(
     ):
         driver.attach_volume(volume)
     assert domain.attachDeviceFlags.called is (not timeout)
-    assert driver._pending_detach(volume.uuid).exists()
 
     disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
     assert disable not in calls
     restarted = _driver(tmp_path)
     monkeypatch.setattr(restarted, "_domains_with_xml", lambda: ())
     assert restarted.get_volume(volume.uuid).machine is None
-    assert restarted.get_volume(volume.uuid).machine is None
+    assert disable not in calls
+    restarted.reconcile_vhosts()
+    restarted.reconcile_vhosts()
     assert calls.count(disable) == 1
 
 
@@ -1367,22 +1375,19 @@ def test_failed_reattach_keeps_volume_visible_until_cleanup(
         meta.update_on_dp(pool)
         old.detachDeviceFlags.assert_called_once()
         assert new.attachDeviceFlags.called is (not timeout)
-        assert meta.to_ua_resource("pool_volume").value["status"] == "ERROR"
+        assert meta.to_ua_resource("pool_volume").value["status"] == (
+            "ERROR" if timeout else "ACTIVE"
+        )
         assert meta.machine is None
-        assert driver._pending_detach(volume.uuid).exists()
-        assert volume.uuid not in pool.dp_volume_map
         target.spec.side_effect = ConnectionRefusedError()
-        meta.restore_from_dp(pool)
-        assert meta.status == "ERROR"
-        with pytest.raises(pool_base.VolumeCleanupPendingError):
-            meta.delete_from_dp(pool)
-        target.spec.assert_not_called()
-        target.spec.side_effect = None
+        driver.reconcile_vhosts()
+        assert calls.count(disable) == 1
+    driver.reconcile_vhosts()
+    target.spec.side_effect = None
     meta.restore_from_dp(pool)
     assert meta.status == "ACTIVE"
     assert meta.machine is None
     assert calls.count(disable) == 2
-    assert not driver._pending_detach(volume.uuid).exists()
 
 
 @pytest.mark.parametrize("fail_stop", [False, True])
@@ -1434,10 +1439,11 @@ def test_create_failure_preserves_metadata_for_cleanup(
         created = agent.create(resource)
         assert created.value["status"] == "ERROR"
         assert created.value["machine"] is None
-        assert driver._pending_detach(volume.uuid).exists() is fail_stop
+        driver.reconcile_vhosts()
+        assert calls.count(disable) == (0 if fail_stop else 1)
         assert domain.attachDeviceFlags.called is (not timeout)
+    driver.reconcile_vhosts()
     assert agent.get(resource).value["status"] == "ACTIVE"
-    assert not driver._pending_detach(volume.uuid).exists()
     assert calls.count(disable) == 1
 
 
@@ -1476,10 +1482,9 @@ def test_interrupted_first_attach_recovered_without_desired_volume(
     assert ["systemctl", "enable", "--now", driver._vhost_unit(volume.uuid)] in calls
 
     # No finalize, no desired volume and no in-memory state from the old agent.
-    restarted = pool_base.PoolAgentDriver(meta_file=path)
-    restarted._storage.load()
+    assert not os.path.exists(path)
+    restarted = pool_base.PoolAgentDriver(meta_file=str(tmp_path / "restart.json"))
     restarted.start()
-    restarted._coordinator_storage["pool"][pool.uuid] = pool
     driver = _driver(tmp_path)
     domain, _ = _power_domain(
         driver, monkeypatch, active=False, shared=True, volume_uuid=volume.uuid
@@ -1487,14 +1492,13 @@ def test_interrupted_first_attach_recovered_without_desired_volume(
     domain.UUIDString.return_value = str(volume.machine)
     domains = [(domain, ET.fromstring(domain.XMLDesc()))] if attached else []
     monkeypatch.setattr(driver, "_domains_with_xml", lambda: domains)
-    (observed,) = restarted.list("pool_volume")
-    assert observed.uuid == volume.uuid
-    assert observed.value["status"] == "ACTIVE"
+    restarted._coordinator_storage["pool"][pool.uuid] = pool_base.MetaPool(
+        uuid=pool.uuid, driver_spec=driver._spec
+    )
+    restarted.finalize()
     disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
     assert calls.count(disable) == (0 if attached else 1)
-    if not attached:
-        restarted.delete(observed)
-        assert not driver._read_remote_location(volume.uuid)
+    assert driver._read_remote_location(volume.uuid)
 
 
 @pytest.mark.parametrize("refused", [False, True])
@@ -1544,7 +1548,6 @@ def test_delete_waits_for_confirmed_detachment(
     assert exc.value.errno == errno.EBUSY
     assert not calls
     assert driver._read_remote_location(volume.uuid)
-    assert driver._pending_detach(volume.uuid).exists()
 
     live = empty
     domain.XMLDesc.return_value = empty
@@ -1602,21 +1605,20 @@ def test_interrupted_domain_creation_recovers_root_and_data_disks(
     with pytest.raises(SystemExit):
         agent.create(machine.to_ua_resource("pool_machine"))
     for uid in volumes:
-        assert driver._pending_detach(uid).exists()
         assert ["systemctl", "enable", "--now", driver._vhost_unit(uid)] in calls
 
-    restarted = pool_base.PoolAgentDriver(meta_file=path)
-    restarted._storage.load()
+    assert not os.path.exists(path)
+    restarted = pool_base.PoolAgentDriver(meta_file=str(tmp_path / "restart.json"))
     restarted.start()
-    restarted._coordinator_storage["pool"][pool.uuid] = pool
     driver = _driver(tmp_path)
-    observed = restarted.list("pool_volume")
-    assert {v.uuid for v in observed} == set(volumes)
+    restarted._coordinator_storage["pool"][pool.uuid] = pool_base.MetaPool(
+        uuid=pool.uuid, driver_spec=driver._spec
+    )
+    restarted.finalize()
     for uid in volumes:
         assert (
             calls.count(["systemctl", "disable", "--now", driver._vhost_unit(uid)]) == 1
         )
-        assert not driver._pending_detach(uid).exists()
 
 
 @pytest.mark.parametrize("operation", ["detach", "delete"])
@@ -1671,7 +1673,6 @@ def test_partial_detach_retries_only_remaining_reference(
     meta.update_on_dp(pool)
     assert meta.status == "ERROR"
     assert meta.machine == volume.machine
-    assert driver._pending_detach(volume.uuid).exists()
     assert disable not in calls
     (observed,) = driver.list_volumes()
     assert observed.machine == volume.machine
@@ -1687,7 +1688,6 @@ def test_partial_detach_retries_only_remaining_reference(
         assert calls.count(disable) == 1
     assert domain.detachDeviceFlags.call_count == 2
     assert disable in calls
-    assert not driver._pending_detach(volume.uuid).exists()
 
 
 @pytest.mark.parametrize("persistent_only", [True, False])
@@ -1728,7 +1728,6 @@ def test_unavailable_rawstor_target_isolated_in_pool_inventory(
     target = file_objects(driver, failed)
     file_objects(driver, healthy)
     target.spec.side_effect = ConnectionRefusedError()
-    driver._pending_detach(failed.uuid).touch()
     domain = mock.Mock()
     domain.UUIDString.return_value = str(owner)
     domain.isPersistent.return_value = True
@@ -1763,7 +1762,6 @@ def test_unavailable_rawstor_target_isolated_in_pool_inventory(
     assert failed.size == 5
     failed.update_on_dp(pool)
     assert failed.status == "ERROR"
-    assert driver._pending_detach(failed.uuid).exists()
     assert not any(cmd[1] == "disable" for cmd in calls)
     target.spec.side_effect = None
     target.spec.return_value.size = 6 << 30
@@ -1772,3 +1770,52 @@ def test_unavailable_rawstor_target_isolated_in_pool_inventory(
     assert failed.status == "ACTIVE"
     assert failed.machine == owner
     assert failed.size == 6
+
+
+def test_reconcile_vhosts_checks_systemd_and_both_domain_definitions(
+    tmp_path, monkeypatch
+):
+    driver = _driver(tmp_path)
+    calls = _no_op_systemctl(monkeypatch)
+    running, enabled, live, configured, unmanaged, stopped = [
+        sys_uuid.uuid4() for _ in range(6)
+    ]
+    for uid in (running, enabled, live, configured, stopped):
+        driver._write_remote_location_drop_in(uid, "mds://core:7776/")
+    calls.clear()
+
+    def xml(uid):
+        return f'<domain><devices><disk device="disk" type="vhostuser"><source path="{driver._socket_path(uid)}"/></disk></devices></domain>'
+
+    domain = mock.Mock()
+    domain.isPersistent.return_value = True
+    domain.XMLDesc.return_value = xml(configured)
+    monkeypatch.setattr(
+        driver, "_domains_with_xml", lambda: [(domain, ET.fromstring(xml(live)))]
+    )
+
+    def systemctl(cmd, **kwargs):
+        if cmd[1] == "list-units":
+            output = "".join(
+                f"rawstor-vhost@{uid}.service loaded active running backend\n"
+                for uid in (running, live, configured, unmanaged)
+            )
+        elif cmd[1] == "list-unit-files":
+            output = f"rawstor-vhost@{enabled}.service enabled disabled\nrawstor-vhost@.service disabled disabled\n"
+        else:
+            assert cmd[1] == "show"
+            output = "loaded\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    driver._dry_run = True
+    driver.reconcile_vhosts()
+    assert not calls
+    driver._dry_run = False
+    driver.reconcile_vhosts()
+    assert sorted(calls) == sorted(
+        ["systemctl", "disable", "--now", driver._vhost_unit(uid)]
+        for uid in (running, enabled)
+    )
+    assert driver._read_remote_location(running)
+    assert driver._read_remote_location(enabled)

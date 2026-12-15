@@ -61,6 +61,10 @@ these defaults.
 RawStor objects are attached through vhost-user-blk sockets served by
 `rawstor-vhost@<volume-uuid>.service`. A per-volume drop-in records the remote
 storage location so disks remain discoverable across agent restarts.
+After each pool reconciliation, the agent checks running and enabled vhost
+instances against live and persistent libvirt disk references. It disables
+unused instances with a recorded remote location, even after an interrupted
+attach or detach. The drop-in remains available for reattachment.
 
 New ExordosLocalHyper domains use shared `memfd` memory, including machines
 initially created with local disks. This permits later hotplug of a RawStor
@@ -104,10 +108,9 @@ Upgrade clients, bindings, MDS, OST and vhost together to 0.3.8.
 
 Before downgrading, stop new nil-project disk requests. Use the compatible
 agent to detach every nil-project disk and finish any pending volume removals.
-Verify that each disk is absent from both live and persistent domain XML,
-its vhost unit is inactive and disabled, and its drop-in directory has no
-`detach-pending` marker. Older agents reject detach and deletion for the nil
-UUID. Keep a compatible agent on each hypervisor that hosts a nil-project
+Verify that each disk is absent from both live and persistent domain XML
+and that its vhost unit is inactive and disabled. Older agents reject detach
+and deletion for the nil UUID. Keep a compatible agent on each hypervisor that hosts a nil-project
 disk or retains its vhost configuration, including detached disks. Use a
 compatible agent on every destination hypervisor before reattachment.
 Only downgrade a host after removing its nil-project disks and cleaning up
