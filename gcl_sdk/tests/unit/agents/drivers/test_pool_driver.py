@@ -1153,3 +1153,67 @@ def test_shared_volume_preserves_unobservable_logical_pool_on_restore():
         )
     )
     assert volume.storage_pool == "logical-pool"
+
+
+@pytest.mark.parametrize("operation", ["attach", "detach", "reattach"])
+@pytest.mark.parametrize(
+    "rejected,changed",
+    [
+        (False, True),
+        (False, False),
+        (True, False),
+        (True, True),
+    ],
+)
+def test_update_reports_applied_attachment(operation, rejected, changed):
+    previous = None if operation == "attach" else sys_uuid.uuid4()
+    desired = None if operation == "detach" else sys_uuid.uuid4()
+    volume = pool_driver.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.uuid4(),
+        machine=desired,
+        storage_location="mds://core:7776/",
+        size=1,
+        index=1,
+    )
+    actual = volume._to_dp_volume()
+    actual.machine = previous
+    pool = mock.Mock(dp_volume_map={volume.uuid: actual})
+    driver = pool.load_driver.return_value
+    refreshed = volume._to_dp_volume()
+    if rejected:
+        if previous is None:
+            driver.attach_volume.side_effect = pool_driver.VolumeAlreadyAttachedError(
+                volume=volume.uuid, machine=desired
+            )
+        else:
+            driver.detach_volume.side_effect = pool_driver.VolumeNotAttachedError(
+                volume=volume.uuid, machine=previous
+            )
+    expected = desired if changed else previous
+    refreshed.machine = expected
+    reads = []
+    if operation == "reattach" and changed:
+        detached = volume._to_dp_volume()
+        detached.machine = None
+        reads.append(detached)
+    driver.get_volume.side_effect = [*reads, refreshed]
+    volume.update_on_dp(pool)
+    assert volume.machine == expected
+    assert actual.machine == previous
+    volume.machine = sys_uuid.uuid4()
+    volume.restore_from_dp(pool)
+    assert volume.machine == expected
+    assert driver.attach_volume.called == (
+        desired is not None and (previous is None or changed)
+    )
+    if driver.attach_volume.called:
+        target = driver.attach_volume.call_args.args[0]
+        assert target.uuid == volume.uuid
+        assert target.machine == desired
+    assert driver.detach_volume.called == (previous is not None)
+    if previous is not None:
+        source = driver.detach_volume.call_args.args[0]
+        assert source.uuid == volume.uuid
+        assert source.machine == previous

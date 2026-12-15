@@ -61,6 +61,10 @@ these defaults.
 RawStor objects are attached through vhost-user-blk sockets served by
 `rawstor-vhost@<volume-uuid>.service`. A per-volume drop-in records the remote
 storage location so disks remain discoverable across agent restarts.
+After each pool reconciliation, the agent checks running and enabled vhost
+instances against live and persistent libvirt disk references. It disables
+unused instances with a recorded remote location, even after an interrupted
+attach or detach. The drop-in remains available for reattachment.
 
 New ExordosLocalHyper domains use shared `memfd` memory, including machines
 initially created with local disks. This permits later hotplug of a RawStor

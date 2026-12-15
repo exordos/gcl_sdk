@@ -596,3 +596,66 @@ class TestPowerState:
 
         domain.pMWakeup.assert_called_once()
         domain.create.assert_not_called()
+
+
+@pytest.mark.parametrize("owner", ["old", "new", "other", None])
+def test_move_after_ambiguous_detach_uses_domain_inventory(monkeypatch, owner):
+    driver = _multi_pool_driver([{"name": "default-pool"}])
+    old, new, other = (sys_uuid.uuid4() for _ in range(3))
+    uid = sys_uuid.uuid4()
+    volume = pool_base.MetaVolume(
+        uuid=uid,
+        pool=sys_uuid.uuid4(),
+        project_id=pool_base.SYSTEM_PROJECT_ID,
+        name=str(uid),
+        size=1,
+        index=1,
+        storage_pool="default-pool",
+        machine=new,
+    )
+    cached = volume._to_dp_volume()
+    cached.machine = old
+    driver.create_volume(cached)
+    storage = driver._client.storagePoolLookupByName("default-pool")
+    disk = next(v for v in storage.listAllVolumes() if v.name().startswith(str(uid)))
+    current = {"old": old, "new": new, "other": other, None: None}[owner]
+
+    def domains():
+        if current is None:
+            return ()
+        domain = mock.Mock()
+        domain.UUIDString.return_value = str(current)
+        domain.isPersistent.return_value = False
+        xml = ET.fromstring(
+            '<domain><devices><disk device="disk" type="vhostuser"/>'
+            f'<disk device="disk" type="file"><source file="{disk.path()}"/></disk>'
+            "</devices></domain>"
+        )
+        return ((domain, xml),)
+
+    def attach(target):
+        nonlocal current
+        assert current is None
+        assert target.uuid == uid
+        assert target.machine == new
+        current = target.machine
+
+    monkeypatch.setattr(driver, "_domains_with_xml", domains)
+    monkeypatch.setattr(
+        driver,
+        "detach_volume",
+        mock.Mock(
+            side_effect=pool_base.VolumeNotAttachedError(volume=uid, machine=old)
+        ),
+    )
+    attempt = mock.Mock(side_effect=attach)
+    monkeypatch.setattr(driver, "attach_volume", attempt)
+    pool = mock.Mock(dp_volume_map={uid: cached})
+    pool.load_driver.return_value = driver
+    volume.update_on_dp(pool)
+    assert attempt.called is (owner is None)
+    assert volume.machine == current
+    assert volume.index == 1
+    volume.restore_from_dp(pool)
+    assert volume.machine == current
+    assert volume.index == 1

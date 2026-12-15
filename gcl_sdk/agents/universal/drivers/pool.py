@@ -16,12 +16,14 @@
 from __future__ import annotations
 
 import abc
+import copy
 import dataclasses
 import datetime
 import enum
 import logging
 import os
 import random
+import subprocess
 import typing as tp
 import uuid as sys_uuid
 
@@ -599,6 +601,10 @@ class AbstractPoolDriver(abc.ABC):
         super().__init__()
         self._dry_run = dry_run
 
+    def finalize(self) -> None:
+        """Run driver-specific cleanup after all resources have been processed."""
+        return None
+
     @abc.abstractmethod
     def get_pool_info(self) -> MachinePool:
         """Get pool info."""
@@ -998,7 +1004,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def _from_dp_volume(self, dp_volume: MachineVolume) -> None:
         self.name = dp_volume.name
-        self.size = dp_volume.size
+        if dp_volume.size is not None:
+            self.size = dp_volume.size
         self.index = dp_volume.index
         self.machine = dp_volume.machine
         self.device_type = dp_volume.device_type
@@ -1008,29 +1015,32 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if dp_volume.storage_pool is not None or not self.storage_location:
             self.storage_pool = dp_volume.storage_pool
 
-    def _actualize_attachment(self, pool: MetaPool, dp_volume: MachineVolume) -> None:
-        """Actualize the attachment of the volume."""
-        # Nothing to do if the volume's machine is correct
-        if self.machine == dp_volume.machine:
-            return
+    def _actualize_attachment(
+        self, pool: MetaPool, driver: AbstractPoolDriver, dp_volume: MachineVolume
+    ) -> None:
+        """Read back each step of a move before publishing or reusing the disk."""
+        observed = dp_volume
+        try:
+            if observed.machine is not None:
+                self._detach_volume(pool, driver, observed)
+                observed = driver.get_volume(self.uuid)
+            if observed.machine is None and self.machine is not None:
+                target = copy.deepcopy(dp_volume)
+                target.machine = self.machine
+                self._attach_volume(pool, driver, target)
+                observed = driver.get_volume(self.uuid)
+        except (OSError, subprocess.CalledProcessError, RuntimeError):
+            # A partial operation must not withdraw the volume from inventory.
+            LOG.exception("Unable to change attachment of %s", self.uuid)
+            try:
+                observed = driver.get_volume(self.uuid)
+            except (OSError, subprocess.CalledProcessError, RuntimeError):
+                LOG.exception("Unable to refresh volume %s", self.uuid)
+            observed = copy.deepcopy(observed)
+            observed.status = VolumeStatus.ERROR.value
 
-        driver = pool.load_driver()
-
-        # Detach the volume
-        if self.machine is None:
-            self._detach_volume(pool, driver, dp_volume)
-            return
-
-        # Attach the volume
-        if dp_volume.machine is None:
-            dp_volume.machine = self.machine
-            self._attach_volume(pool, driver, dp_volume)
-            return
-
-        # Reattach from one machine to another
-        self._detach_volume(pool, driver, dp_volume)
-        dp_volume.machine = self.machine
-        self._attach_volume(pool, driver, dp_volume)
+        pool.dp_volume_map[self.uuid] = observed
+        self._from_dp_volume(observed)
 
     def _create_volume(
         self,
@@ -1191,6 +1201,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             "storage_pool",
             "storage_location",
             "storage_policy",
+            "size",
             "project_id",
         }
 
@@ -1246,8 +1257,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         self._from_dp_volume(dp_volume)
 
-        # The volume without machine, just create and exit.
-        if self.machine is None:
+        if self.machine is None or dp_volume.size is None:
             return
 
         # Don't attach volumes if they belongs to a machine
@@ -1260,7 +1270,11 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         if self._is_root_volume():
             return
 
-        self._attach_volume(pool, driver, dp_volume)
+        # The create request carries the desired VM, not an observed binding.
+        if self.uuid not in pool.dp_volume_map:
+            dp_volume = copy.deepcopy(dp_volume)
+            dp_volume.machine = None
+            self._actualize_attachment(pool, driver, dp_volume)
 
     def restore_from_dp(self, pool: tp.Optional[MetaPool]) -> None:
         """Load the pool information."""
@@ -1283,6 +1297,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         dp_volume = self._existing_dp_volume(pool)
         self._detach_volume(pool, driver, dp_volume)
         self._delete_volume(pool, driver, dp_volume)
+        pool.dp_volume_map.pop(self.uuid, None)
 
     def update_on_dp(self, pool: MetaPool) -> None:
         """Update the resource on the data plane."""
@@ -1291,7 +1306,9 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         driver: AbstractPoolDriver = pool.load_driver()
         dp_volume = self._existing_dp_volume(pool)
-        machine = dp_volume.machine
+        if dp_volume.size is None:
+            self._from_dp_volume(dp_volume)
+            return
         unknown_action = True
 
         # A resize must charge the actual pool. Never infer an existing
@@ -1345,8 +1362,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         # Attachments
         if self.machine != dp_volume.machine:
-            unknown_action = False
-            self._actualize_attachment(pool, dp_volume)
+            self._actualize_attachment(pool, driver, dp_volume)
+            return
 
         # TODO(akremenetsky): Add image actualization for volumes
 
@@ -1354,10 +1371,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             LOG.error("Unknown volume action")
 
         dp_volume = driver.get_volume(self.uuid)
+        pool.dp_volume_map[self.uuid] = dp_volume
         self._from_dp_volume(dp_volume)
-
-        # Not all drivers support machine field on `get` operation
-        self.machine = machine
 
 
 @dataclasses.dataclass
@@ -1884,6 +1899,14 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
 
 
 class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
+    def finalize(self) -> None:
+        super().finalize()
+        for pool in self._coordinator_storage["pool"].values():
+            try:
+                pool.load_driver().finalize()
+            except Exception:
+                LOG.exception("Unable to finalize pool %s", pool.uuid)
+
     # Order matters
     __model_map__ = {
         "pool": MetaPool,

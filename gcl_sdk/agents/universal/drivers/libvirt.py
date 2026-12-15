@@ -1045,6 +1045,31 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
             (d, ET.fromstring(d.XMLDesc())) for d in self._client.listAllDomains()
         )
 
+    def _disk_domains(self, domains):
+        """Check next-boot references too, preferring live disk positions."""
+        configs = [
+            (domain, ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE)))
+            for domain, _ in domains
+            if domain.isPersistent()
+        ]
+        return [*configs, *domains]
+
+    def _disk_to_detach(self, domain, find_disk):
+        flags = 0
+        disk = None
+        if domain.isActive():
+            disk = find_disk(ET.fromstring(domain.XMLDesc()))
+            if disk is not None:
+                flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
+        if domain.isPersistent():
+            config = ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE))
+            configured = find_disk(config)
+            if configured is not None:
+                flags |= libvirt.VIR_DOMAIN_AFFECT_CONFIG
+                if disk is None:
+                    disk = configured
+        return disk, flags
+
     def list_pool_resources(
         self,
     ) -> tp.Tuple[
@@ -1057,7 +1082,7 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         domains = self._domains_with_xml()
         machines = self._list_machines(domains)
 
-        storage_pools, volumes = self._list_local_storage(domains)
+        storage_pools, volumes = self._list_local_storage(self._disk_domains(domains))
         return pool, storage_pools, machines, volumes
 
     def _list_local_storage(self, domains):
@@ -1106,7 +1131,7 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
     def list_volumes(
         self, machine: tp.Optional[pool_base.Machine] = None
     ) -> tp.Iterable[pool_base.MachineVolume]:
-        volumes = self._list_local_volumes(self._domains_with_xml())
+        volumes = self._list_local_volumes(self._disk_domains(self._domains_with_xml()))
 
         if machine is None:
             return volumes
@@ -1116,6 +1141,23 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         machine_volumes = [v for v in volumes if v.machine == machine.uuid]
         machine_volumes.sort(key=operator.attrgetter("index"))
         return machine_volumes
+
+    def _read_local_volume(
+        self, volume: libvirt.virStorageVol, storage_pool: str
+    ) -> pool_base.MachineVolume:
+        # Use the same path matching and disk order as full inventory.
+        binding = self._volume_attachments(
+            self._disk_domains(self._domains_with_xml()), (volume,)
+        )[volume]
+        if binding is None:
+            return self._vir_volume2machine_volume(volume, storage_pool=storage_pool)
+        domain, index = binding
+        return self._vir_volume2machine_volume(
+            volume,
+            sys_uuid.UUID(domain.UUIDString()),
+            index=index,
+            storage_pool=storage_pool,
+        )
 
     def get_volume(self, volume: sys_uuid.UUID) -> pool_base.MachineVolume:
         for name in self._storage_pool_names():
@@ -1127,18 +1169,16 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
             # Firstly try the name directly
             try:
                 vir_volume = storage_pool.storageVolLookupByName(vol_name)
-                # Explicitly pass None as the machine UUID
-                return self._vir_volume2machine_volume(
-                    vir_volume, None, storage_pool=name
-                )
             except libvirt.libvirtError as e:
                 if e.get_error_code() != libvirt.VIR_ERR_NO_STORAGE_VOL:
                     raise
+            else:
+                return self._read_local_volume(vir_volume, name)
 
             # If the volume is not found, perhaps it has a legacy name format
             for v in storage_pool.listAllVolumes():
                 if v.name().startswith(str(volume)):
-                    return self._vir_volume2machine_volume(v, None, storage_pool=name)
+                    return self._read_local_volume(v, name)
 
         raise pool_base.VolumeNotFoundError(volume=volume)
 
@@ -1288,18 +1328,13 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
                 raise pool_base.MachineNotFoundError(machine=volume.machine)
             raise
 
-        domain_xml = domain.XMLDesc()
-        domain_element = ET.fromstring(domain_xml)
-
-        # Check the volume is attached to the domain
-        disk = self._find_attached_volume_element(domain_element, volume)
+        disk, flags = self._disk_to_detach(
+            domain, lambda root: self._find_attached_volume_element(root, volume)
+        )
         if disk is None:
             raise pool_base.VolumeNotAttachedError(
                 volume=volume.uuid, machine=volume.machine
             )
-
-        # Detach the device both from live domain and persistent config
-        flags = libvirt.VIR_DOMAIN_AFFECT_LIVE | libvirt.VIR_DOMAIN_AFFECT_CONFIG
 
         try:
             domain.detachDeviceFlags(ET.tostring(disk, "unicode"), flags)
