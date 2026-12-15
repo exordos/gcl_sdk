@@ -963,7 +963,7 @@ be added together. The driver reports OST inventory and completed MDS objects.
 accounting for mirrors, failure domains and pending disks. Unreachable OSTs and OSTs not yet registered with MDS
 contribute zero available space. MDS remains the final allocation authority.</p>
 <p><code>MachineVolume.storage_policy</code> carries the assigned pool UUID, mirror count,
-failure domain through reconciliation. The Core agent creates accounts and
+failure domain through reconciliation. The Core agent creates
 objects through <code>storage_volume</code> resources, using a fixed 1 GiB chunk size.
 The hypervisor waits for the object and only manages its vhost attachment. Remote disks do not consume the
 hypervisor's local qcow2 budget. Implicit local pools and new disk requests
@@ -991,8 +991,8 @@ notifications are retried during discovery without blocking pool reports; an
 inactive backend reads the new size when it starts. Guest partition and
 filesystem growth remain separate operations.</p>
 <h2 id="integration-tests">Integration tests<a class="headerlink" href="#integration-tests" title="Permanent link">#</a></h2>
-<p>The integration uses bindings <code>0.3.7</code> from
-<a href="https://github.com/rawstor/librawstor/releases/tag/v0.3.7">RawStor v0.3.7</a>.
+<p>The integration uses bindings <code>0.3.8</code> from
+<a href="https://github.com/rawstor/librawstor/releases/tag/v0.3.8">RawStor v0.3.8</a>.
 Use native packages and bindings from the same build.</p>
 <p>Set <code>RAWSTOR_TEST_MDS</code>, <code>RAWSTOR_TEST_OST</code> and <code>RAWSTOR_TEST_VHOST</code> to daemon paths
 to run native integration tests. They cover multiple MDS instances, OSTs,
@@ -1000,24 +1000,20 @@ registration, resize and recovery. Set
 <code>RAWSTOR_TEST_ZFS_LOCATION</code> to an isolated pre-provisioned dataset and run the
 native node test as root to exercise a ZFS backend.</p>
 <h2 id="project-ownership">Project ownership<a class="headerlink" href="#project-ownership" title="Permanent link">#</a></h2>
-<p>Exordos maps each non-nil <code>project_id</code> to the same RawStor account UUID.
-Creating a disk registers its account in the MDS idempotently, then creates the
-object through <code>mds://PROJECT_UUID@host:port/OBJECT_UUID</code>. Direct OST and file
-backends record the same owner without an MDS registry. The vhost drop-in
-retains the account-qualified location; discovery and retry after an agent
-restart restore the original project from it. Nil project UUIDs are rejected
-because RawStor reserves nil for unfiltered listings rather than ownership.</p>
-<p>Capacity and deletion guards use unfiltered <code>Location.objects()</code> inventories
-covering every account. The previous iterable <code>Location</code> API is no longer
-available. Removing a disk does not remove its account: RawStor account removal
-is cascading, and could delete other disks and versions of that project.
-This integration runs RawStor in explicit insecure mode; account UUIDs record
-ownership and filter listings, without authenticating callers.</p>
-<p>This build changes the handshake, wire frames and on-disk account metadata.
-Clients, bindings, MDS, OST and vhost must use the same compatible build. MDS
-rejects a database created before accounts, and RawStor provides no migration.
-Recreate disposable development storage instead of mixing the old and new
-formats; package updates do not convert or erase existing data.</p>
+<p>Exordos uses the project UUID, including the nil UUID, as the account in
+<code>mds://PROJECT_UUID@host:port/OBJECT_UUID</code>. The vhost drop-in preserves it
+for discovery after restart. PKI handles provisioning without MDS registration.
+Capacity and deletion checks use unfiltered <code>Location.objects()</code> across projects.
+Upgrade clients, bindings, MDS, OST and vhost together to 0.3.8.</p>
+<p>Before downgrading, stop new nil-project disk requests. Use the compatible
+agent to detach every nil-project disk and finish any pending volume removals.
+Verify that each disk is absent from both live and persistent domain XML
+and that its vhost unit is inactive and disabled. Older agents reject detach
+and deletion for the nil UUID. Keep a compatible agent on each hypervisor that hosts a nil-project
+disk or retains its vhost configuration, including detached disks. Use a
+compatible agent on every destination hypervisor before reattachment.
+Only downgrade a host after removing its nil-project disks and cleaning up
+their local vhost units and drop-ins.</p>
 <h2 id="transport-mode">Transport mode<a class="headerlink" href="#transport-mode" title="Permanent link">#</a></h2>
 <p>The integration currently starts MDS, OST and vhost with explicit
 <code>EXTRA_ARGS="--insecure"</code>. Connections are plaintext and peers are not
