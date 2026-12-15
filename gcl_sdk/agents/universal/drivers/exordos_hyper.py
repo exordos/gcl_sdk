@@ -90,10 +90,9 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         """
         if not volume.storage_location:
             return None
-        account = sys_uuid.UUID(str(volume.project_id))
         uri = parse.urlsplit(volume.storage_location)
         endpoint = uri.netloc.rsplit("@", 1)[-1]
-        return parse.urlunsplit(uri._replace(netloc=f"{account}@{endpoint}"))
+        return parse.urlunsplit(uri._replace(netloc=f"{volume.project_id}@{endpoint}"))
 
     def _project_from_location(self, address: str) -> sys_uuid.UUID:
         account = parse.urlsplit(address).username or _rawstor_module().DEFAULT_ACCOUNT
@@ -397,10 +396,10 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
 
             volume = pool_base.MachineVolume(
                 uuid=volume_uuid,
-                machine=None if domain is None else sys_uuid.UUID(domain.UUIDString()),
+                machine=sys_uuid.UUID(domain.UUIDString()),
                 name=str(volume_uuid),
                 project_id=self._project_from_location(address),
-                index=idx if idx is not None else libvirt_driver.MAX_VOLUME_INDEX,
+                index=idx,
                 storage_location=address,
             )
             try:
@@ -629,8 +628,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
 
     @libvirt_driver.dry_run_decorator()
     def delete_volume(self, volume: pool_base.MachineVolume) -> None:
-        address = self._rawstor_address(volume)
-        if address is None:
+        if not volume.storage_location:
             return super().delete_volume(volume)
 
         # The vhost-user backend is an attachment of the volume: don't
@@ -696,7 +694,7 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
         if volume.machine is None:
             raise ValueError("Cannot detach volume without machine")
 
-        if self._rawstor_address(volume) is None:
+        if not volume.storage_location:
             return super().detach_volume(volume)
 
         try:

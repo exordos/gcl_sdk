@@ -1016,7 +1016,6 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def _create_volume(
         self,
-        pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
     ) -> None:
@@ -1035,18 +1034,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         self.status = dp_volume.status
         LOG.info("The volume %s created", self.uuid)
 
-    def _delete_volume(
-        self,
-        pool: MetaPool,
-        driver: AbstractPoolDriver,
-        dp_volume: MachineVolume,
-    ) -> None:
-        driver.delete_volume(dp_volume)
-        LOG.info("The volume %s deleted", self.uuid)
-
     def _attach_volume(
         self,
-        pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
     ) -> bool:
@@ -1069,17 +1058,9 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def _detach_volume(
         self,
-        pool: MetaPool,
         driver: AbstractPoolDriver,
         dp_volume: MachineVolume,
     ) -> bool:
-        if dp_volume.machine is None:
-            LOG.debug(
-                "The volume %s doesn't have a machine, skip detaching",
-                self.uuid,
-            )
-            return False
-
         try:
             driver.detach_volume(dp_volume)
         except VolumeNotAttachedError:
@@ -1120,16 +1101,17 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
     def _lookup_dp_volume(self, pool: MetaPool) -> MachineVolume:
         if self.uuid in pool.dp_volume_map:
             return pool.dp_volume_map[self.uuid]
-        # Libvirt can finish detaching before vhost shutdown fails. The
-        # per-volume drop-in survives that failure and is readable by UUID.
-        if self.storage_location:
-            try:
-                volume = pool.load_driver().get_volume(self.uuid)
-            except VolumeNotFoundError as error:
-                raise ua_driver_exc.ResourceNotFound(resource=self) from error
-            if volume.storage_location and volume.project_id == self.project_id:
-                return volume
-        raise ua_driver_exc.ResourceNotFound(resource=self)
+        # Detached remote volumes are absent from domain inventory. The
+        # UUID lookup can also return a local disk, which is not a match.
+        if not self.storage_location:
+            raise ua_driver_exc.ResourceNotFound(resource=self)
+        try:
+            volume = pool.load_driver().get_volume(self.uuid)
+        except VolumeNotFoundError as error:
+            raise ua_driver_exc.ResourceNotFound(resource=self) from error
+        if not volume.storage_location:
+            raise ua_driver_exc.ResourceNotFound(resource=self)
+        return volume
 
     def _existing_dp_volume(self, pool: MetaPool) -> MachineVolume:
         volume = self._lookup_dp_volume(pool)
@@ -1235,7 +1217,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
                 machine=self.machine,
                 project_id=self.project_id,
             )
-            self._create_volume(pool, driver, dp_volume)
+            self._create_volume(driver, dp_volume)
             if storage_pool is not None:
                 storage_pool.allocate_capacity(self.size)
             # Only pin the pool on the meta model once creation actually
@@ -1262,7 +1244,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             return
 
         try:
-            attached = self._attach_volume(pool, driver, dp_volume)
+            attached = self._attach_volume(driver, dp_volume)
         except (OSError, subprocess.CalledProcessError, RuntimeError):
             if not self.storage_location:
                 raise
@@ -1290,9 +1272,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         try:
             dp_volume = self._lookup_dp_volume(pool)
-        except (OSError, subprocess.CalledProcessError):
-            # Keep the resource visible so an unavailable MDS or a failed
-            # local stop neither aborts inventory nor acknowledges deletion.
+        except OSError:
+            # Keep the resource visible while its MDS is unavailable.
             LOG.exception("Unable to restore remote volume %s", self.uuid)
             self.status = VolumeStatus.ERROR.value
             return
@@ -1302,13 +1283,15 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
         """Delete the resource from the data plane."""
         dp_volume = self._existing_dp_volume(pool)
         driver: AbstractPoolDriver = pool.load_driver()
-        self._detach_volume(pool, driver, dp_volume)
-        self._delete_volume(pool, driver, dp_volume)
+        if dp_volume.machine is not None:
+            self._detach_volume(driver, dp_volume)
+        driver.delete_volume(dp_volume)
+        LOG.info("The volume %s deleted", self.uuid)
 
     def update_on_dp(self, pool: MetaPool) -> None:
         """Update the resource on the data plane."""
         dp_volume = self._existing_dp_volume(pool)
-        if dp_volume.size is None and dp_volume.status == VolumeStatus.ERROR.value:
+        if dp_volume.size is None:
             self._from_dp_volume(dp_volume)
             return
         driver: AbstractPoolDriver = pool.load_driver()
@@ -1369,7 +1352,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
             unknown_action = False
             try:
                 if fallback_machine is not None:
-                    if self._detach_volume(pool, driver, dp_volume):
+                    if self._detach_volume(driver, dp_volume):
                         fallback_machine = None
                     elif driver.reports_volume_machine:
                         # "Not attached" can also mean libvirt refused the
@@ -1384,7 +1367,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
                     # Do not publish a requested assignment before confirmation.
                     target = copy.deepcopy(dp_volume)
                     target.machine = self.machine
-                    if self._attach_volume(pool, driver, target):
+                    if self._attach_volume(driver, target):
                         fallback_machine = self.machine
             except (OSError, subprocess.CalledProcessError, RuntimeError):
                 if not self.storage_location:

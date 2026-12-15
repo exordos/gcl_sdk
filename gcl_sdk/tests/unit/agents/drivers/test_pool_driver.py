@@ -160,7 +160,7 @@ class TestMetaVolumeCreateVolume:
         )
         driver.get_volume.return_value = existing
 
-        meta_volume._create_volume(pool=mock.Mock(), driver=driver, dp_volume=dp_volume)
+        meta_volume._create_volume(driver=driver, dp_volume=dp_volume)
 
         driver.get_volume.assert_called_once_with(volume_uuid)
         assert meta_volume.status == pool_driver.VolumeStatus.ACTIVE.value
@@ -1155,8 +1155,30 @@ def test_shared_volume_preserves_unobservable_logical_pool_on_restore():
     assert volume.storage_pool == "logical-pool"
 
 
-@pytest.mark.parametrize("local", [True, False], ids=["local", "other-project"])
-def test_remote_delete_rejects_unrelated_volume_after_inventory_refresh(local):
+@pytest.mark.parametrize("cached", [True, False])
+def test_restore_remote_volume_by_uuid_preserves_project_from_core(cached):
+    project = sys_uuid.uuid4()
+    volume = pool_driver.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=project,
+        storage_location="mds://core:7776/",
+        size=1,
+    )
+    observed = pool_driver.MachineVolume(
+        uuid=volume.uuid,
+        project_id=sys_uuid.UUID(int=0),
+        storage_location=volume.storage_location,
+        size=2,
+    )
+    pool = mock.Mock(dp_volume_map={volume.uuid: observed} if cached else {})
+    pool.load_driver.return_value.get_volume.return_value = observed
+    volume.restore_from_dp(pool)
+    assert volume.project_id == project
+    assert volume.size == 2
+
+
+def test_remote_delete_rejects_local_volume_after_inventory_refresh():
     volume = pool_driver.MetaVolume(
         uuid=sys_uuid.uuid4(),
         pool=sys_uuid.uuid4(),
@@ -1168,8 +1190,8 @@ def test_remote_delete_rejects_unrelated_volume_after_inventory_refresh(local):
     driver = pool.load_driver.return_value
     driver.get_volume.return_value = pool_driver.MachineVolume(
         uuid=volume.uuid,
-        project_id=volume.project_id if local else sys_uuid.uuid4(),
-        storage_location=None if local else volume.storage_location,
+        project_id=volume.project_id,
+        storage_location=None,
         size=1,
     )
     with pytest.raises(pool_driver.ua_driver_exc.ResourceNotFound):
