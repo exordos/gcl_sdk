@@ -1008,7 +1008,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def _from_dp_volume(self, dp_volume: MachineVolume) -> None:
         self.name = dp_volume.name
-        self.size = dp_volume.size
+        if dp_volume.size is not None:
+            self.size = dp_volume.size
         self.index = dp_volume.index
         self.machine = dp_volume.machine
         self.device_type = dp_volume.device_type
@@ -1253,8 +1254,8 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         self._from_dp_volume(dp_volume)
 
-        # The volume without machine, just create and exit.
-        if self.machine is None:
+        # A partial inventory entry cannot confirm the object is ready.
+        if self.machine is None or dp_volume.size is None:
             return
 
         # Don't attach volumes if they belongs to a machine
@@ -1335,6 +1336,9 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
     def _update_volume(self, pool: MetaPool) -> None:
         dp_volume = self._existing_dp_volume(pool)
+        if dp_volume.size is None and dp_volume.status == VolumeStatus.ERROR.value:
+            self._from_dp_volume(dp_volume)
+            return
         driver: AbstractPoolDriver = pool.load_driver()
         fallback_machine = dp_volume.machine
         unknown_action = True

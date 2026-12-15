@@ -353,6 +353,14 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
             if address is None:
                 continue
 
+            volume = pool_base.MachineVolume(
+                uuid=volume_uuid,
+                machine=None if domain is None else sys_uuid.UUID(domain.UUIDString()),
+                name=str(volume_uuid),
+                project_id=self._project_from_location(address),
+                index=idx if idx is not None else libvirt_driver.MAX_VOLUME_INDEX,
+                storage_location=address,
+            )
             try:
                 spec = (
                     _rawstor_module()
@@ -361,22 +369,15 @@ class ExordosLocalHyperDriver(libvirt_driver.LibvirtPoolDriver):
                 )
             except FileNotFoundError:
                 continue
-
-            machine_uuid = (
-                None if domain is None else sys_uuid.UUID(domain.UUIDString())
-            )
-            volumes.append(
-                pool_base.MachineVolume(
-                    uuid=volume_uuid,
-                    machine=machine_uuid,
-                    name=str(volume_uuid),
-                    project_id=self._project_from_location(address),
-                    size=self._observe_rawstor_size(volume_uuid, spec),  # in GB
-                    index=idx if idx is not None else libvirt_driver.MAX_VOLUME_INDEX,
-                    status=pool_base.VolumeStatus.ACTIVE.value,
-                    storage_location=address,
-                )
-            )
+            except OSError:
+                # Libvirt still owns the attachment. Leave size unknown until
+                # the next inventory pass can read the remote object.
+                LOG.exception("Unable to read RawStor volume %s", volume_uuid)
+                volume.status = pool_base.VolumeStatus.ERROR.value
+            else:
+                volume.size = self._observe_rawstor_size(volume_uuid, spec)
+                volume.status = pool_base.VolumeStatus.ACTIVE.value
+            volumes.append(volume)
 
         return volumes
 

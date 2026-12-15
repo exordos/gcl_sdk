@@ -1688,3 +1688,87 @@ def test_partial_detach_retries_only_remaining_reference(
     assert domain.detachDeviceFlags.call_count == 2
     assert disable in calls
     assert not driver._pending_detach(volume.uuid).exists()
+
+
+@pytest.mark.parametrize("persistent_only", [True, False])
+def test_unavailable_rawstor_target_isolated_in_pool_inventory(
+    tmp_path, monkeypatch, file_objects, persistent_only
+):
+    driver = _driver(tmp_path, storage_pool="default-pool")
+    calls = _no_op_systemctl(monkeypatch)
+    owner = sys_uuid.uuid4()
+    pool = pool_base.MetaPool(uuid=sys_uuid.uuid4(), driver_spec=driver._spec)
+    monkeypatch.setattr(pool_base.MetaPool, "load_driver", lambda self: driver)
+    machine = pool_base.Machine(
+        uuid=owner, project_id=sys_uuid.UUID(int=0), cores=1, ram=512
+    )
+    local = pool_base.MachineVolume(
+        uuid=sys_uuid.uuid4(),
+        project_id=machine.project_id,
+        size=1,
+        storage_pool="default-pool",
+    )
+    healthy = pool_base.MachineVolume(
+        uuid=sys_uuid.uuid4(),
+        project_id=machine.project_id,
+        size=3,
+        storage_location="mds://healthy:7776/",
+    )
+    failed = pool_base.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=pool.uuid,
+        project_id=machine.project_id,
+        size=5,
+        storage_location="mds://offline:7776/",
+    )
+    for volume in (failed, healthy):
+        driver._write_remote_location_drop_in(
+            volume.uuid, driver._rawstor_address(volume)
+        )
+    target = file_objects(driver, failed)
+    file_objects(driver, healthy)
+    target.spec.side_effect = ConnectionRefusedError()
+    driver._pending_detach(failed.uuid).touch()
+    domain = mock.Mock()
+    domain.UUIDString.return_value = str(owner)
+    domain.isPersistent.return_value = True
+
+    def xml(disks):
+        return (
+            "<domain><devices>"
+            + "".join(
+                f'<disk type="vhostuser" device="disk"><source path="{driver._socket_path(v.uuid)}"/></disk>'
+                for v in disks
+            )
+            + "</devices></domain>"
+        )
+
+    domain.XMLDesc.return_value = xml([failed, healthy])
+    live = xml([healthy] if persistent_only else [failed, healthy])
+    monkeypatch.setattr(
+        driver, "_domains_with_xml", lambda: [(domain, ET.fromstring(live))]
+    )
+    monkeypatch.setattr(driver, "_list_machines", lambda domains: [(machine, ())])
+    monkeypatch.setattr(driver, "_list_local_storage", lambda domains: ([], [local]))
+    pool.restore_from_dp()
+    assert pool.dp_machine_map[owner] is machine
+    assert pool.dp_volume_map[local.uuid] is local
+    assert pool.dp_volume_map[healthy.uuid].size == 3
+    assert pool.dp_volume_map[healthy.uuid].status == "ACTIVE"
+    assert pool.dp_volume_map[failed.uuid].size is None
+    failed.restore_from_dp(pool)
+    assert failed.status == "ERROR"
+    assert failed.machine == owner
+    assert failed.index == 0
+    assert failed.size == 5
+    failed.update_on_dp(pool)
+    assert failed.status == "ERROR"
+    assert driver._pending_detach(failed.uuid).exists()
+    assert not any(cmd[1] == "disable" for cmd in calls)
+    target.spec.side_effect = None
+    target.spec.return_value.size = 6 << 30
+    pool.restore_from_dp()
+    failed.restore_from_dp(pool)
+    assert failed.status == "ACTIVE"
+    assert failed.machine == owner
+    assert failed.size == 6
