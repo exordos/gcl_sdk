@@ -29,6 +29,7 @@ from gcl_sdk.agents.universal.drivers import exceptions as driver_exc
 from gcl_sdk.agents.universal.drivers import meta
 from gcl_sdk.agents.universal.drivers import rawstor_cluster
 from gcl_sdk.agents.universal.drivers import rawstor_specs
+from gcl_sdk.agents.universal.drivers import rawstor_tls
 from gcl_sdk.agents.universal.drivers import storage_capacity
 
 OST_CONFIG_DIR = pathlib.Path("/etc/rawstor/ost")
@@ -86,6 +87,10 @@ class MetaStorageNode(meta.MetaDataPlaneModel):
             # Native storage backends manage devices and require root.
             # RawStor validates the URI; backing stores are provisioned externally.
             dropin = "[Service]\nUser=root\nGroup=root\n"
+        directory, _ = rawstor_tls.install(
+            "ost-" + str(self.uuid), self.driver_spec.tls.get("service")
+        )
+        dropin += rawstor_tls.service_environment(directory)
         mds = parse.urlparse(self.driver_spec.mds)
         advertised = parse.urlparse(self.driver_spec.endpoint)
         for parsed, scheme in ((mds, "mds"), (advertised, "ost")):
@@ -109,7 +114,7 @@ class MetaStorageNode(meta.MetaDataPlaneModel):
         previous_config = config.read_text() if config.exists() else None
         config_changed = rawstor_cluster._write_if_changed(
             config,
-            f'BIND_ADDR={self.driver_spec.bind_address}\nLOCATION={self.driver_spec.location}\nMDS={self.driver_spec.mds}\nADVERTISE={self.driver_spec.endpoint}\nDOMAIN_PATH={domain}\nWEIGHT={rawstor_cluster._TOPOLOGY_WEIGHT}\nEXTRA_ARGS="--insecure"\n',
+            f'BIND_ADDR={self.driver_spec.bind_address}\nLOCATION={self.driver_spec.location}\nMDS={self.driver_spec.mds}\nADVERTISE={self.driver_spec.endpoint}\nDOMAIN_PATH={domain}\nWEIGHT={rawstor_cluster._TOPOLOGY_WEIGHT}\nEXTRA_ARGS=""\n',
         )
         unit_config = OST_UNIT_DIR / f"{self.unit_name}.d" / "exordos.conf"
         previous_unit = unit_config.read_text() if unit_config.exists() else None
@@ -131,6 +136,8 @@ class MetaStorageNode(meta.MetaDataPlaneModel):
                     rawstor_cluster._write_if_changed(path, content)
             subprocess.run(["systemctl", "daemon-reload"], check=False)
             raise
+        if previous_config is not None:
+            rawstor_tls.reload_if_changed(directory, self.unit_name)
         self.restore_from_dp()
 
     def restore_from_dp(self, **kwargs):
@@ -159,6 +166,7 @@ class MetaStorageNode(meta.MetaDataPlaneModel):
     def delete_from_dp(self, **kwargs):
         subprocess.run(["systemctl", "disable", "--now", self.unit_name], check=True)
         dropin = OST_UNIT_DIR / f"{self.unit_name}.d" / "exordos.conf"
+        rawstor_tls.remove("ost-" + str(self.uuid))
         dropin.unlink(missing_ok=True)
         (OST_CONFIG_DIR / f"{self.uuid}.conf").unlink(missing_ok=True)
         subprocess.run(["systemctl", "daemon-reload"], check=True)
