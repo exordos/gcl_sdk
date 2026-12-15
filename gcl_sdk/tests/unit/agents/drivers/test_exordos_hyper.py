@@ -768,7 +768,13 @@ def test_mixed_disk_observation_reads_each_libvirt_snapshot_once(
             assert by_uuid[uuid].machine == machine.uuid
             assert by_uuid[uuid].index == (0 if uuid == local_volume.uuid else 1)
         assert client.listAllDomains.call_count == cycle
-        assert all(domain.XMLDesc.call_count == cycle for domain in domains)
+        for domain in domains:
+            expected_reads = [mock.call()]
+            if domain.isPersistent():
+                expected_reads.append(
+                    mock.call(exordos_hyper.libvirt.VIR_DOMAIN_XML_INACTIVE)
+                )
+            assert domain.XMLDesc.call_args_list == expected_reads * cycle
         if operation != "get_rawstor":
             assert client.storagePoolLookupByName.call_count == cycle
             assert storage_pool.listAllVolumes.call_count == cycle
@@ -1611,3 +1617,74 @@ def test_interrupted_domain_creation_recovers_root_and_data_disks(
             calls.count(["systemctl", "disable", "--now", driver._vhost_unit(uid)]) == 1
         )
         assert not driver._pending_detach(uid).exists()
+
+
+@pytest.mark.parametrize("operation", ["detach", "delete"])
+@pytest.mark.parametrize("remaining", ["config", "live"])
+def test_partial_detach_retries_only_remaining_reference(
+    tmp_path, monkeypatch, file_objects, remaining, operation
+):
+    driver = _driver(tmp_path)
+    calls = _no_op_systemctl(monkeypatch)
+    meta = pool_base.MetaVolume(
+        uuid=sys_uuid.uuid4(),
+        pool=sys_uuid.uuid4(),
+        project_id=sys_uuid.UUID(int=0),
+        storage_location="mds://core:7776/",
+        size=1,
+        index=1,
+    )
+    volume = meta._to_dp_volume()
+    volume.machine = sys_uuid.uuid4()
+    file_objects(driver, volume)
+    driver.create_volume(volume)
+    domain, _ = _power_domain(
+        driver, monkeypatch, active=True, shared=True, volume_uuid=volume.uuid
+    )
+    domain.UUIDString.return_value = str(volume.machine)
+    domain.isPersistent.return_value = True
+    xml = domain.XMLDesc.return_value
+    empty = "<domain><devices/></domain>"
+    state = {"live": xml, "config": xml}
+    libvirt = exordos_hyper.libvirt
+    domain.XMLDesc.side_effect = lambda flags=0: state[
+        "config" if flags == libvirt.VIR_DOMAIN_XML_INACTIVE else "live"
+    ]
+    monkeypatch.setattr(
+        driver, "_domains_with_xml", lambda: [(domain, ET.fromstring(state["live"]))]
+    )
+    live = libvirt.VIR_DOMAIN_AFFECT_LIVE
+    config = libvirt.VIR_DOMAIN_AFFECT_CONFIG
+
+    def detach(disk, flags):
+        assert driver._socket_path(volume.uuid) in disk
+        if flags == live | config:
+            state["live" if remaining == "config" else "config"] = empty
+            raise libvirt.libvirtError("partial detach")
+        assert flags == (config if remaining == "config" else live)
+        state[remaining] = empty
+
+    domain.detachDeviceFlags.side_effect = detach
+    pool = mock.Mock(dp_volume_map={volume.uuid: volume})
+    pool.load_driver.return_value = driver
+    disable = ["systemctl", "disable", "--now", driver._vhost_unit(volume.uuid)]
+    meta.update_on_dp(pool)
+    assert meta.status == "ERROR"
+    assert meta.machine == volume.machine
+    assert driver._pending_detach(volume.uuid).exists()
+    assert disable not in calls
+    (observed,) = driver.list_volumes()
+    assert observed.machine == volume.machine
+    pool.dp_volume_map = {volume.uuid: observed}
+    if operation == "delete":
+        meta.delete_from_dp(pool)
+        assert driver._read_remote_location(volume.uuid) is None
+    else:
+        meta.machine = None
+        meta.update_on_dp(pool)
+        assert meta.machine is None
+        assert meta.status == "ACTIVE"
+        assert calls.count(disable) == 1
+    assert domain.detachDeviceFlags.call_count == 2
+    assert disable in calls
+    assert not driver._pending_detach(volume.uuid).exists()
