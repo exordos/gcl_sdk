@@ -954,18 +954,20 @@ class MetaPool(meta.MetaCoordinatorDataPlaneModel):
         # driver spec.
         self.storage_pools = list(storage_pools)
 
-        self.all_cores = int(pool_info.all_cores * self.cores_ratio)
-        self.all_ram = int(pool_info.all_ram * self.ram_ratio)
-        self.avail_cores = self.all_cores - sum(
-            m.cores for m in self.dp_machine_map.values()
-        )
-        self.avail_ram = self.all_ram - sum(m.ram for m in self.dp_machine_map.values())
         if getattr(driver, "native_provisioning", False):
             self.all_cores, self.all_ram = pool_info.all_cores, pool_info.all_ram
             self.avail_cores, self.avail_ram = (
                 pool_info.avail_cores,
                 pool_info.avail_ram,
             )
+            return
+
+        self.all_cores = int(pool_info.all_cores * self.cores_ratio)
+        self.all_ram = int(pool_info.all_ram * self.ram_ratio)
+        self.avail_cores = self.all_cores - sum(
+            m.cores for m in self.dp_machine_map.values()
+        )
+        self.avail_ram = self.all_ram - sum(m.ram for m in self.dp_machine_map.values())
 
     def dump_to_dp(self, **kwargs) -> None:
         """Configure the pool."""

@@ -46,9 +46,12 @@ class CloudPoolDriver(models.AbstractPoolDriver):
             flavor = self.cloud.api.compute.get_flavor(
                 flavor.get("id") or flavor["original_name"]
             )
-        state = {"ACTIVE": "ACTIVE", "SHUTOFF": "IDLE", "ERROR": "ERROR"}.get(
-            server.status, "IN_PROGRESS"
-        )
+        # A stopped server has converged when the requested power is OFF.
+        state, power = {
+            "ACTIVE": ("ACTIVE", "ON"),
+            "SHUTOFF": ("ACTIVE", "OFF"),
+            "ERROR": ("ERROR", "UNKNOWN"),
+        }.get(server.status, ("IN_PROGRESS", "UNKNOWN"))
         machine = models.Machine(
             uuid=self.cloud.identity(server, "server"),
             name=server.name,
@@ -57,6 +60,7 @@ class CloudPoolDriver(models.AbstractPoolDriver):
             cores=flavor["vcpus"],
             ram=flavor["ram"],
             status=state,
+            power_state=power,
             image=server.metadata["image"],
             boot="hd0",
         )

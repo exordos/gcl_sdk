@@ -679,3 +679,32 @@ def test_bootstrap_allows_wheel_integrity_fragment():
         "https://core.example/orch", "https://core.example/status",
         "https://repo.example/sdk.whl#sha256=" + "a" * 64,
     )
+
+
+@pytest.mark.parametrize(
+    "status, expected, power",
+    [
+        ("ACTIVE", "ACTIVE", "ON"),
+        ("SHUTOFF", "ACTIVE", "OFF"),
+        ("BUILD", "IN_PROGRESS", "UNKNOWN"),
+        ("ERROR", "ERROR", "UNKNOWN"),
+    ],
+)
+def test_machine_reports_nova_power(status, expected, power):
+    provider = mock.Mock()
+    provider.identity.return_value = uuid.uuid4()
+    provider.api.network.ports.return_value = []
+    hypervisor = SimpleNamespace(
+        uuid=uuid.uuid4(),
+        driver_spec=pool_models.CloudPoolDriverSpec(connection=uuid.uuid4()),
+    )
+    server = SimpleNamespace(
+        flavor={"vcpus": 1, "ram": 1024},
+        id="1",
+        name="vm",
+        metadata={"project": str(uuid.uuid4()), "image": "test"},
+        status=status,
+    )
+    driver = cloud_pool.CloudPoolDriver(hypervisor, provider=provider)
+    machine, _ = driver._machine(server)
+    assert (machine.status, machine.power_state) == (expected, power)

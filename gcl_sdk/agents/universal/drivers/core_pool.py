@@ -97,7 +97,9 @@ class CorePoolDriver(models.AbstractPoolDriver):
         self.cloud = provider
 
     def get_pool_info(self):
-        hosts = self.cloud.hypervisors()
+        return self._pool_info(self.cloud.hypervisors())
+
+    def _pool_info(self, hosts):
         return models.MachinePool(
             uuid=self.pool.uuid,
             driver_spec=self.pool.driver_spec,
@@ -109,8 +111,11 @@ class CorePoolDriver(models.AbstractPoolDriver):
         )
 
     def list_storage_pools(self):
+        return self._storage_pools(self.cloud.hypervisors())
+
+    def _storage_pools(self, hosts):
         classes = {}
-        for host in self.cloud.hypervisors():
+        for host in hosts:
             for storage in host.get("storage_pools", []):
                 tier, ephemeral = (
                     storage.get("tier", "WARM"),
@@ -141,19 +146,26 @@ class CorePoolDriver(models.AbstractPoolDriver):
             for value in classes.values()
         ]
 
-    def _config(self, machine):
-        return self.cloud.get("config", machine)
-
-    def _machine(self, node):
-        identity = self.cloud.identity("node", node)
-        config = self._config(identity)
+    def _bootstrap(self, node):
+        config = self.cloud.get("config", self.cloud.identity("node", node))
         if config is None:
             raise ValueError("Remote machine bootstrap configuration is missing")
-        target = self.cloud.metadata(config)["machine"]
+        return config["status"], self.cloud.metadata(config)
+
+    def _nodes(self):
+        for node in self.cloud.list("node"):
+            status, metadata = self._bootstrap(node)
+            if metadata["machine"].get("pool") == str(self.pool.uuid):
+                yield node, status, metadata
+
+    def _machine(self, node, bootstrap=None):
+        config_status, metadata = bootstrap or self._bootstrap(node)
+        target = metadata["machine"]
         machine = models.Machine.restore_from_simple_view(**target)
         machine.cores, machine.ram = node["cores"], node["ram"]
         machine.name = node["name"]
         machine.status = node["status"]
+        machine.power_state = node.get("power_state")
         ports = []
         for port in self.cloud.list("port", node=node["uuid"]):
             if port.get("status") != "ACTIVE":
@@ -168,18 +180,14 @@ class CorePoolDriver(models.AbstractPoolDriver):
                         status=port["status"],
                     )
                 )
-        if config["status"] != "ACTIVE":
+        if config_status != "ACTIVE":
             machine.status = "IN_PROGRESS"
         return machine, tuple(ports)
 
     def list_machines(self):
-        return [self._machine(n) for n in self.cloud.list("node") if self._belongs(n)]
-
-    def _belongs(self, node):
-        config = self._config(self.cloud.identity("node", node))
-        if config is None:
-            raise ValueError("Remote machine bootstrap configuration is missing")
-        return self.cloud.metadata(config)["machine"].get("pool") == str(self.pool.uuid)
+        return [
+            self._machine(node, (status, data)) for node, status, data in self._nodes()
+        ]
 
     def get_machine(self, machine):
         node = self.cloud.get("node", machine)
@@ -188,12 +196,12 @@ class CorePoolDriver(models.AbstractPoolDriver):
         return self._machine(node)
 
     def list_pool_resources(self):
-        return (
-            self.get_pool_info(),
-            self.list_storage_pools(),
-            self.list_machines(),
-            self.list_volumes(),
-        )
+        hosts = self.cloud.hypervisors()
+        machines, volumes = [], []
+        for node, status, data in self._nodes():
+            machines.append(self._machine(node, (status, data)))
+            volumes.extend(self._node_volumes(node, data["volumes"]))
+        return self._pool_info(hosts), self._storage_pools(hosts), machines, volumes
 
     def create_machine(self, machine, volumes, ports):
         machine.pool = self.pool.uuid
@@ -254,33 +262,27 @@ class CorePoolDriver(models.AbstractPoolDriver):
             )
         self.cloud.delete("node", machine.uuid)
 
-    def _volumes(self):
-        for node in self.cloud.list("node"):
-            if not self._belongs(node):
-                continue
-            identity = self.cloud.identity("node", node)
-            config = self._config(identity)
-            if config is None:
-                continue
-            targets = self.cloud.metadata(config)["volumes"]
-            observed = self.cloud.client.filter(
-                self.cloud.path("volume"),
-                node=self.cloud.path("node") + node["uuid"],
-                project_id=self.cloud.project,
-            )
-            for target in targets:
-                suffix = "root-volume" if target["index"] == 0 else target["uuid"]
-                remote_id = str(uuid.uuid5(uuid.UUID(node["uuid"]), suffix))
-                actual = next((v for v in observed if v["uuid"] == remote_id), None)
-                if actual is not None:
-                    volume = models.MachineVolume.restore_from_simple_view(**target)
-                    volume.size, volume.status = actual["size"], actual["status"]
-                    yield volume, actual, node, config
+    def _node_volumes(self, node, targets):
+        observed = self.cloud.client.filter(
+            self.cloud.path("volume"),
+            node=self.cloud.path("node") + node["uuid"],
+            project_id=self.cloud.project,
+        )
+        by_uuid = {v["uuid"]: v for v in observed}
+        for target in targets:
+            suffix = "root-volume" if target["index"] == 0 else target["uuid"]
+            remote_id = str(uuid.uuid5(uuid.UUID(node["uuid"]), suffix))
+            actual = by_uuid.get(remote_id)
+            if actual is not None:
+                volume = models.MachineVolume.restore_from_simple_view(**target)
+                volume.size, volume.status = actual["size"], actual["status"]
+                yield volume
 
     def list_volumes(self, machine=None):
         return [
             v
-            for v, *_ in self._volumes()
+            for node, _, data in self._nodes()
+            for v in self._node_volumes(node, data["volumes"])
             if machine is None or v.machine == machine.uuid
         ]
 
@@ -311,8 +313,10 @@ class CorePoolDriver(models.AbstractPoolDriver):
             )
 
     def resize_volume(self, volume):
-        for observed, remote, node, config in self._volumes():
-            if observed.uuid == volume.uuid:
+        for node, _, data in self._nodes():
+            for observed in self._node_volumes(node, data["volumes"]):
+                if observed.uuid != volume.uuid:
+                    continue
                 if volume.size < observed.size:
                     raise ValueError("Shrinking a provider disk is unsupported")
                 spec = copy.deepcopy(node["disk_spec"])
@@ -355,11 +359,19 @@ class CorePoolDriver(models.AbstractPoolDriver):
             "Core provider image changes require explicit node replacement"
         )
 
+    def _power_action(self, machine, action):
+        node = self.cloud.get("node", machine.uuid)
+        if node is None:
+            raise models.MachineNotFoundError(machine=machine.uuid)
+        self.cloud.client.do_action(
+            self.cloud.path("node"), action, uuid.UUID(node["uuid"]), invoke=True
+        )
+
     def reset_machine(self, machine):
-        raise ValueError("Remote Core does not expose VM power operations")
+        self._power_action(machine, "reboot")
 
     def shutdown_machine(self, machine, force=False):
-        raise ValueError("Remote Core does not expose VM power operations")
+        self._power_action(machine, "power_off")
 
     def start_machine(self, machine):
-        raise ValueError("Remote Core does not expose VM power operations")
+        self._power_action(machine, "power_on")

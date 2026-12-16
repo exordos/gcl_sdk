@@ -297,3 +297,59 @@ def test_provider_http_logging_redacts_password_bootstrap_and_tokens(driver, cap
     assert "private-bootstrap-sentinel" not in caplog.text
     assert "private-token-sentinel" not in caplog.text
     assert "SENSITIVE_DATA" in caplog.text
+
+
+@pytest.mark.parametrize("power", ["ON", "OFF"])
+def test_inventory_reads_live_power_and_fetches_each_config_once(driver, power):
+    spec = pool.CloudPoolDriverSpec(connection=driver.config.connection)
+    hypervisor = pool.MachinePool(uuid=uuid.uuid4(), driver_spec=spec)
+    machine = pool.Machine(
+        uuid=uuid.uuid4(),
+        project_id=uuid.uuid4(),
+        pool=hypervisor.uuid,
+        name="guest",
+        cores=1,
+        ram=1024,
+    )
+    node = dict(machine.dump_to_simple_view(), power_state=power, status="ACTIVE")
+    node.update(
+        uuid=str(driver.resource_id("node", machine.uuid)),
+        project_id=driver.project,
+        description=driver.marker("node", machine.uuid),
+    )
+    driver.hypervisors = mock.Mock(return_value=[])
+    driver.list = mock.Mock(
+        side_effect=lambda kind, **kw: [node] if kind == "node" else []
+    )
+    driver.get = mock.Mock(return_value={"status": "ACTIVE"})
+    driver.metadata = mock.Mock(
+        return_value={
+            "machine": machine.dump_to_simple_view(),
+            "volumes": [],
+        }
+    )
+    driver.client.filter.return_value = []
+    adapter = CorePoolDriver(hypervisor, driver)
+    _, _, machines, _ = adapter.list_pool_resources()
+    assert machines[0][0].power_state == power
+    driver.hypervisors.assert_called_once()
+    assert driver.list.call_args_list.count(mock.call("node")) == 1
+    driver.get.assert_called_once()
+
+
+def test_power_actions_use_the_owned_remote_node(driver):
+    machine = mock.Mock(uuid=uuid.uuid4())
+    remote_id = driver.resource_id("node", machine.uuid)
+    driver.client.get.return_value = {
+        "uuid": str(remote_id),
+        "project_id": driver.project,
+        "description": driver.marker("node", machine.uuid),
+    }
+    adapter = CorePoolDriver(mock.Mock(), driver)
+    adapter.shutdown_machine(machine)
+    adapter.start_machine(machine)
+    adapter.reset_machine(machine)
+    assert driver.client.do_action.call_args_list == [
+        mock.call(driver.path("node"), name, remote_id, invoke=True)
+        for name in ("power_off", "power_on", "reboot")
+    ]
