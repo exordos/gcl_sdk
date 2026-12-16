@@ -80,6 +80,8 @@ class EvpnHost(models.ModelWithRequiredUUID):
         ra_types.AllowNone(ra_types.Integer(min_value=576, max_value=65535)),
         default=None,
     )
+    flat_prefixes = properties.property(ra_types.List(), default=list)
+    protected_prefixes = properties.property(ra_types.List(), default=list)
 
 
 class BgpRr(models.ModelWithRequiredUUID):

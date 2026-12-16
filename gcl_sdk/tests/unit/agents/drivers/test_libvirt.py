@@ -796,3 +796,27 @@ def test_overlay_port_omits_mtu_while_flat_keeps_pool_iface_mtu():
 
     assert overlay_iface.find("mtu") is None
     assert flat_iface.find("mtu").get("size") == "1500"
+
+
+def test_resize_preserves_overlay_interface_identity_and_flat_transport():
+    driver = _driver_with({"ovs": True})
+    overlay = _port("private", overlay=True)
+    flat = _port("transport")
+    interfaces = "".join(
+        libvirt_driver.XMLLibvirtInstance.interface_xml(
+            mac=p.mac, **driver._iface_args(p)
+        )
+        for p in (overlay, flat)
+    )
+    domain = driver._client_instance.lookupByUUIDString.return_value
+    domain.XMLDesc.return_value = (
+        "<domain><devices>" + interfaces + "</devices></domain>"
+    )
+    restored = driver._list_interfaces(mock.Mock(uuid=sys_uuid.uuid4()))
+    assert restored[0].uuid == overlay.uuid
+    assert restored[0].overlay is True
+    assert driver._iface_args(restored[0])["interface_id"] == str(overlay.uuid)
+    assert driver._iface_args(restored[0])["source"] == "br-int"
+    assert restored[1].overlay is False
+    assert driver._iface_args(restored[1])["interface_id"] is None
+    assert driver._iface_args(restored[1])["source"] == "transport"
