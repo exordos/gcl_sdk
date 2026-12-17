@@ -18,7 +18,7 @@ from __future__ import annotations
 from unittest import mock
 import uuid as sys_uuid
 
-from cryptography.exceptions import InvalidTag
+from cryptography import exceptions
 import pytest
 import requests
 
@@ -65,6 +65,7 @@ class TestHttpOrchClientAgentsUpdate:
 
 def test_unencrypted_agent_identifies_itself():
     import requests
+
     from gcl_sdk.clients.http import base
 
     node = sys_uuid.uuid4()
@@ -91,5 +92,5 @@ def test_encrypted_success_response_requires_valid_ciphertext(status, body):
     http_client.get.return_value = response
     client = base.CollectionBaseClient("http://localhost", encryptor=encryptor)
 
-    with pytest.raises(InvalidTag):
+    with pytest.raises(exceptions.InvalidTag):
         client._do_request(http_client.get, "http://localhost/v1/agents/")

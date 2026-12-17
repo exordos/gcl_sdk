@@ -14,7 +14,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from types import SimpleNamespace
+import types
 from unittest import mock
 import uuid
 
@@ -53,7 +53,7 @@ def fabric(tmp_path):
     driver = mock.Mock(spec=p.AbstractPoolDriver)
 
     def observed(port):
-        return SimpleNamespace(
+        return types.SimpleNamespace(
             uuid=port.uuid,
             mac=port.mac,
             source="br-int" if port.overlay else port.source,
@@ -78,7 +78,7 @@ def fabric(tmp_path):
     driver.detach_port.side_effect = detach
     driver.create_machine.side_effect = create
     driver.delete_machine.side_effect = lambda machine: machines.pop(machine.uuid, None)
-    pool = SimpleNamespace(
+    pool = types.SimpleNamespace(
         uuid=pool_id,
         dp_machine_map=machines,
         dp_port_map=nics,
@@ -87,7 +87,7 @@ def fabric(tmp_path):
         load_driver=lambda: driver,
     )
     agent._coordinator_storage["pool"][pool_id] = pool
-    return SimpleNamespace(
+    return types.SimpleNamespace(
         agent=agent,
         pool=pool,
         driver=driver,

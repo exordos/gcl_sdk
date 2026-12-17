@@ -22,7 +22,7 @@ import pytest
 # driver module, which imports them at module level.
 pytest.importorskip("libvirt")
 
-from gcl_sdk.agents.universal.drivers import pool as ua_pool  # noqa: E402
+from gcl_sdk.agents.universal.drivers import pool as ua_pool
 
 
 def _meta_pool() -> ua_pool.MetaPool:

@@ -51,7 +51,6 @@ import time
 
 import pytest
 
-
 ECHO_PORT = 8099
 CLOSED_PORT = 8100
 SOURCE_PORT = 5555

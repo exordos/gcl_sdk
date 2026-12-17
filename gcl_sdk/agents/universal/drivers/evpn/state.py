@@ -154,7 +154,7 @@ def ovs_rows(table: str, columns: str) -> list[dict] | None:
         out = sh.ovs("--format=json", "--columns=%s" % columns, "list", table)
         parsed = json.loads(out)
         headings = parsed["headings"]
-        return [dict(zip(headings, row)) for row in parsed["data"]]
+        return [dict(zip(headings, row, strict=False)) for row in parsed["data"]]
     except (
         subprocess.CalledProcessError,
         FileNotFoundError,
@@ -249,7 +249,7 @@ def service_states(names: tuple) -> dict | None:
     if len(states) != len(names):
         # A truncated answer says nothing about any particular unit.
         return None
-    return dict(zip(names, states))
+    return dict(zip(names, states, strict=False))
 
 
 def service_is_down(name: str) -> bool:
