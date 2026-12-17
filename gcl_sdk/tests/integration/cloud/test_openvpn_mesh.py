@@ -7,7 +7,7 @@
 """Root-only, isolated three-site dataplane check; no Core API is running."""
 
 import os
-from pathlib import Path
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -133,7 +133,7 @@ def test_full_mesh_bootstraps_without_core_and_survives_one_site_loss(
                 "-j",
                 "MASQUERADE",
             )
-        for index, (gateway, guest, own) in enumerate(zip(gateways, guests, ids)):
+        for index, (gateway, guest, own) in enumerate(zip(gateways, guests, ids, strict=True)):
             run("ip", "netns", "add", gateway)
             run("ip", "netns", "add", guest)
             wan_host, wan = "cw" + tag + str(index), "eth0"
@@ -259,7 +259,7 @@ def test_full_mesh_bootstraps_without_core_and_survives_one_site_loss(
                     nodes[own]["tls_clients"][peer.hex] = openvpn.tls_key(
                         nodes[peer]["tls_server_key"]
                     )
-        for gateway, own in zip(gateways, ids):
+        for gateway, own in zip(gateways, ids, strict=True):
             peers = [
                 dict(node, id=str(peer)) for peer, node in nodes.items() if peer != own
             ]
@@ -267,7 +267,7 @@ def test_full_mesh_bootstraps_without_core_and_survives_one_site_loss(
             root, runtime = openvpn.paths(own)
             runtime.mkdir(parents=True, mode=0o700)
             for path, content, mode in openvpn.service_files(own, bundle):
-                target = Path(path)
+                target = pathlib.Path(path)
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 target.write_text(content)
                 target.chmod(int(mode, 8))
@@ -496,8 +496,8 @@ TCPServer(('{address}', {port}), Handler).serve_forever()
         run("ip", "link", "del", bridge, check=False)
         for own, bundle in bundles.items():
             for path, _, _ in openvpn.service_files(own, bundle):
-                Path(path).unlink(missing_ok=True)
+                pathlib.Path(path).unlink(missing_ok=True)
             root, runtime = openvpn.paths(own)
             shutil.rmtree(root, ignore_errors=True)
             shutil.rmtree(runtime, ignore_errors=True)
-            Path("/usr/local/sbin/exordos-openvpn-" + own.hex).unlink(missing_ok=True)
+            pathlib.Path("/usr/local/sbin/exordos-openvpn-" + own.hex).unlink(missing_ok=True)

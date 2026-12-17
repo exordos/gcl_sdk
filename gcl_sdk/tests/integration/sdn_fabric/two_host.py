@@ -70,10 +70,10 @@ def _ovs_schema():
 
 def daemons_ready():
     """The two-host tier additionally needs to run private OVS instances."""
-    from shutil import which
+    import shutil
 
     return _ovs_schema() is not None and all(
-        which(b) for b in ("ovsdb-server", "ovsdb-tool", "ovs-vswitchd")
+        shutil.which(b) for b in ("ovsdb-server", "ovsdb-tool", "ovs-vswitchd")
     )
 
 

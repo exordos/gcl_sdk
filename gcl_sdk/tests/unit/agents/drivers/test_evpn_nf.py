@@ -1763,6 +1763,7 @@ def test_boot_proxy_relays_only_its_authenticated_response(
     tmp_path, monkeypatch, reply_kind
 ):
     import base64
+
     from gcl_sdk.agents.universal.api import boot_identity
     from gcl_sdk.agents.universal.drivers import evpn_proxy
 
@@ -1837,6 +1838,7 @@ def test_boot_transport_follows_the_route_even_on_a_custom_backend_port(
 ):
     import base64
     import urllib.error
+
     from gcl_sdk.agents.universal.api import boot_identity
     from gcl_sdk.agents.universal.drivers import evpn_proxy
 

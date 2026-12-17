@@ -8,7 +8,7 @@ import configparser
 import io
 import re
 import shlex
-from urllib.parse import urlsplit
+from urllib import parse
 import uuid
 
 import yaml
@@ -22,7 +22,7 @@ def validate_agent_config(orch_endpoint, status_endpoint, package):
     source = re.search(r"(?i)(?:git\+)?[a-z][a-z0-9+.-]*://\S+", package)
     if source:
         source = source.group()
-        package_url = urlsplit(source[4:] if source.lower().startswith("git+") else source)
+        package_url = parse.urlsplit(source[4:] if source.lower().startswith("git+") else source)
         if (
             package_url.username is not None
             or package_url.password is not None
@@ -31,7 +31,7 @@ def validate_agent_config(orch_endpoint, status_endpoint, package):
         ):
             raise ValueError("Agent package URL must not contain credentials or query parameters")
     for endpoint in (orch_endpoint, status_endpoint):
-        parsed = urlsplit(endpoint)
+        parsed = parse.urlsplit(endpoint)
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.hostname

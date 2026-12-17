@@ -46,7 +46,6 @@ import time
 
 import pytest
 
-
 VLAN = 44
 VICTIM_IP = "10.42.15.5"
 SPOOFER_IP = "10.42.15.6"

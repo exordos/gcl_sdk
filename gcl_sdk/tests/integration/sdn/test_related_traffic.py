@@ -37,7 +37,6 @@ import time
 
 import pytest
 
-
 CLOSED_PORT = 9999
 
 

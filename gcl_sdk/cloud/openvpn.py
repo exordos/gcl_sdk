@@ -11,7 +11,7 @@ import fcntl
 import ipaddress
 import json
 import os
-from pathlib import Path
+import pathlib
 import re
 import shlex
 import socket
@@ -23,11 +23,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID
-from cryptography.x509.oid import NameOID
+from cryptography.x509 import oid
 import yaml
 
-ROOT = Path("/var/lib/exordos/network-links")
+ROOT = pathlib.Path("/var/lib/exordos/network-links")
 ROLES = ("auto", "server", "client")
 FORWARD_GUARD = "EXORDOS-OVPN-GUARD"
 
@@ -63,7 +62,7 @@ def certificate(name, ca=None, server=False, private_key=None):
         if private_key
         else ec.generate_private_key(ec.SECP256R1())
     )
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    subject = x509.Name([x509.NameAttribute(oid.NameOID.COMMON_NAME, name)])
     now = datetime.datetime.now(datetime.timezone.utc)
     signer = serialization.load_pem_private_key(ca["key"].encode(), None) if ca else key
     issuer = (
@@ -100,9 +99,9 @@ def certificate(name, ca=None, server=False, private_key=None):
         builder = builder.add_extension(
             x509.ExtendedKeyUsage(
                 [
-                    ExtendedKeyUsageOID.SERVER_AUTH
+                    oid.ExtendedKeyUsageOID.SERVER_AUTH
                     if server
-                    else ExtendedKeyUsageOID.CLIENT_AUTH
+                    else oid.ExtendedKeyUsageOID.CLIENT_AUTH
                 ]
             ),
             critical=False,
@@ -124,10 +123,10 @@ def expiring(pem, within_days=30):
 def tls_key(server_key=None):
     """Use OpenVPN's supported tls-crypt-v2 format, without logging key material."""
     with tempfile.TemporaryDirectory(prefix="exordos-openvpn-") as directory:
-        target = Path(directory) / "generated.key"
+        target = pathlib.Path(directory) / "generated.key"
         command = ["openvpn"]
         if server_key:
-            source = Path(directory) / "server.key"
+            source = pathlib.Path(directory) / "server.key"
             source.write_text(server_key)
             source.chmod(0o600)
             command += ["--tls-crypt-v2", str(source)]
@@ -148,7 +147,7 @@ def tls_key(server_key=None):
 
 def paths(resource):
     own = identity(resource)
-    return ROOT / own, Path("/run/exordos-openvpn") / own
+    return ROOT / own, pathlib.Path("/run/exordos-openvpn") / own
 
 
 def _route(cidr, directive="route"):
@@ -492,16 +491,16 @@ def install(resource, bundle):
         keep = {path for path, _, _ in files}
         for path, _, _ in service_files(resource, old):
             if path not in keep:
-                Path(path).unlink(missing_ok=True)
+                pathlib.Path(path).unlink(missing_ok=True)
     for path, content, mode in files:
-        target = Path(path)
+        target = pathlib.Path(path)
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with tempfile.NamedTemporaryFile(
             mode="w", dir=target.parent, delete=False
         ) as handle:
             os.fchmod(handle.fileno(), int(mode, 8))
             handle.write(content)
-        Path(handle.name).replace(target)
+        pathlib.Path(handle.name).replace(target)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(
         ["systemctl", "enable", "--now", *units(resource, bundle)],
@@ -590,7 +589,7 @@ def uninstall(resource):
     for operation in ["-F", "-X"]:
         subprocess.run(["iptables", "-w", operation, chain], capture_output=True)
     for path, _, _ in service_files(resource, bundle):
-        Path(path).unlink(missing_ok=True)
+        pathlib.Path(path).unlink(missing_ok=True)
     with (ROOT / "openvpn-forwarding.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         (ROOT / ("openvpn-owner-" + own)).unlink(missing_ok=True)

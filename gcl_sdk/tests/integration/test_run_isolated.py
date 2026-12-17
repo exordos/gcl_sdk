@@ -4,7 +4,7 @@
 import errno
 import json
 import os
-from pathlib import Path
+import pathlib
 import subprocess
 
 import pytest
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 def _assert_isolated():
     isolated = os.environ.get("SDN_INTEGRATION_ISOLATED")
     assert isolated == "1", "use run-isolated.sh"
-    assert Path("/run/exordos-sdn-isolated").is_file()
+    assert pathlib.Path("/run/exordos-sdn-isolated").is_file()
     for kind in ("mnt", "net", "pid", "uts"):
         original = os.environ["SDN_ORIGINAL_" + kind]
         assert os.readlink("/proc/self/ns/" + kind) != original
@@ -25,10 +25,10 @@ def _assert_isolated():
         assert subprocess.run(["mountpoint", "-q", path]).returncode == 0, path
     for path in ("/opt", "/var/lib"):
         assert os.statvfs(path).f_flag & os.ST_RDONLY, path
-    assert Path("/etc/resolv.conf").is_file()
-    assert not Path("/etc/resolv.conf").is_symlink()
-    assert not Path("/run/dbus/system_bus_socket").exists()
-    assert not Path("/run/systemd/private").exists()
+    assert pathlib.Path("/etc/resolv.conf").is_file()
+    assert not pathlib.Path("/etc/resolv.conf").is_symlink()
+    assert not pathlib.Path("/run/dbus/system_bus_socket").exists()
+    assert not pathlib.Path("/run/systemd/private").exists()
     assert not os.environ.get("DBUS_SYSTEM_BUS_ADDRESS")
     assert not os.environ.get("SYSTEMD_BUS_ADDRESS")
 
@@ -39,18 +39,18 @@ def test_namespaces_and_control_paths_are_private():
     # Guard above must succeed BEFORE attempting an open for writing. No
     # bytes are ever written, even if a broken boundary unexpectedly opens it.
     known = {
-        "/opt": Path("/opt/evpn/evpn_connector.cfg"),
-        "/var/lib": Path("/var/lib/dpkg/status"),
+        "/opt": pathlib.Path("/opt/evpn/evpn_connector.cfg"),
+        "/var/lib": pathlib.Path("/var/lib/dpkg/status"),
     }
-    stdlib = Path(os.__file__).resolve()
+    stdlib = pathlib.Path(os.__file__).resolve()
     if stdlib.is_relative_to("/opt") and stdlib.is_file():
         known["/opt"] = stdlib
     for root, target in known.items():
         flags = os.O_RDWR
         if not target.is_file():
-            target = Path(root, ".exordos-sdn-readonly-" + str(os.getpid()))
+            target = pathlib.Path(root, ".exordos-sdn-readonly-" + str(os.getpid()))
             flags |= os.O_CREAT | os.O_EXCL
-        with pytest.raises(OSError) as failure:
+        with pytest.raises(OSError, match=os.strerror(errno.EROFS)) as failure:
             fd = os.open(target, flags, 0o600)
             os.close(fd)
         assert failure.value.errno == errno.EROFS, target
@@ -60,13 +60,13 @@ def test_stock_dhclient_script_and_resolved_hook_stay_private():
     # This must remain first: running this test without the runner is a safe
     # failing control, with NO DHCP/script/network mutations on the host.
     _assert_isolated()
-    script = Path("/sbin/dhclient-script")
+    script = pathlib.Path("/sbin/dhclient-script")
     if not script.exists():
         pytest.skip("stock ISC dhclient-script not installed")
     interface = "sdn-dhcp-test"
     subprocess.run(["ip", "link", "add", interface, "type", "dummy"], check=True)
     subprocess.run(["ip", "link", "set", interface, "up"], check=True)
-    index = int(Path("/sys/class/net", interface, "ifindex").read_text())
+    index = int(pathlib.Path("/sys/class/net", interface, "ifindex").read_text())
     env = dict(
         os.environ,
         reason="BOUND",
@@ -76,9 +76,9 @@ def test_stock_dhclient_script_and_resolved_hook_stay_private():
         new_domain_name_servers="192.0.2.53",
         new_domain_name="sdn-test.invalid",
     )
-    resolv = Path("/etc/resolv.conf")
+    resolv = pathlib.Path("/etc/resolv.conf")
     original = resolv.read_bytes()
-    resolved = Path("/run/systemd/resolve/netif", str(index))
+    resolved = pathlib.Path("/run/systemd/resolve/netif", str(index))
     disabled = []
     enabled = (
         subprocess.run(
@@ -89,12 +89,12 @@ def test_stock_dhclient_script_and_resolved_hook_stay_private():
     try:
         # The real resolved hook writes its state while its private bus is absent.
         subprocess.run([str(script)], env=env, check=True)
-        if enabled and Path("/etc/dhcp/dhclient-exit-hooks.d/resolved").exists():
+        if enabled and pathlib.Path("/etc/dhcp/dhclient-exit-hooks.d/resolved").exists():
             assert "192.0.2.53" in resolved.read_text()
         # Exercise the stock writer without private resolver enter-hook overrides.
         for hook in (
-            Path("/etc/dhcp/dhclient-enter-hooks"),
-            Path("/etc/dhcp/dhclient-enter-hooks.d"),
+            pathlib.Path("/etc/dhcp/dhclient-enter-hooks"),
+            pathlib.Path("/etc/dhcp/dhclient-enter-hooks.d"),
         ):
             if hook.exists():
                 target = hook.with_suffix(".isolation-disabled")
@@ -126,5 +126,5 @@ def test_stock_dhclient_script_and_resolved_hook_stay_private():
         for hook, target in reversed(disabled):
             target.rename(hook)
         resolved.unlink(missing_ok=True)
-        Path("/run/network", "isc-dhcp-v4-" + interface).unlink(missing_ok=True)
+        pathlib.Path("/run/network", "isc-dhcp-v4-" + interface).unlink(missing_ok=True)
         subprocess.run(["ip", "link", "del", interface], check=True)

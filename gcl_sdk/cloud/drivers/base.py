@@ -7,7 +7,7 @@
 import abc
 import dataclasses
 import importlib.metadata
-from urllib.parse import urlsplit
+from urllib import parse
 import uuid
 
 
@@ -22,7 +22,7 @@ class CloudConfig:
     interface: str = "public"
 
     def __post_init__(self):
-        url = urlsplit(self.auth_url)
+        url = parse.urlsplit(self.auth_url)
         if (
             url.scheme not in {"http", "https"}
             or not url.hostname
@@ -121,14 +121,14 @@ class CloudDriver(abc.ABC):
 
 
 def load_driver(config: CloudConfig) -> CloudDriver:
-    from gcl_sdk.cloud.drivers.openstack import OpenStackDriver
+    from gcl_sdk.cloud.drivers import openstack
 
     if config.driver == "openstack":
-        return OpenStackDriver(config)
+        return openstack.OpenStackDriver(config)
     for entry in importlib.metadata.entry_points(group="gcl_sdk_cloud_driver"):
         if entry.name == config.driver:
             driver = entry.load()
-            if not isinstance(driver, type) or not issubclass(driver, OpenStackDriver):
+            if not isinstance(driver, type) or not issubclass(driver, openstack.OpenStackDriver):
                 raise TypeError("Cloud adapters require an OpenStackDriver subclass")
             return driver(config)
     raise ValueError(f"Unknown cloud driver: {config.driver}")

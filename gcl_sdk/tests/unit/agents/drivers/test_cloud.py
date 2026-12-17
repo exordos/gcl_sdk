@@ -4,32 +4,32 @@
 # You may obtain a copy of the License at
 # http://www.apache.org/licenses/LICENSE-2.0
 
+import types
 from unittest import mock
-from types import SimpleNamespace
 import uuid
 
-from openstack.network.v2.network import Network
-from openstack.network.v2.port import Port
-from openstack.network.v2.security_group import SecurityGroup
-from openstack.network.v2.security_group_rule import SecurityGroupRule
-from openstack.network.v2.subnet import Subnet
+from openstack.network.v2 import network as v2_network
+from openstack.network.v2 import port as v2_port
+from openstack.network.v2 import security_group
+from openstack.network.v2 import security_group_rule
+from openstack.network.v2 import subnet as v2_subnet
 import pytest
 import yaml
 
-from gcl_sdk.cloud import bootstrap
-from gcl_sdk.cloud.drivers.base import CloudConfig
-from gcl_sdk.cloud.drivers.openstack import OpenStackDriver
 from gcl_sdk.agents.universal.drivers import cloud as cloud_pool
 from gcl_sdk.agents.universal.drivers import pool as pool_models
+from gcl_sdk.cloud import bootstrap
+from gcl_sdk.cloud.drivers import base
+from gcl_sdk.cloud.drivers import openstack
 
 
 @pytest.mark.parametrize("cores,ram", [(-1, -1), (-1, 4096), (8, -1), (8, 4096), (1, 512)])
 def test_pool_quota_projection_preserves_unlimited_and_finite_capacity(cores, ram):
     driver = cloud_pool.CloudPoolDriver.__new__(cloud_pool.CloudPoolDriver)
-    driver.pool = SimpleNamespace(uuid=uuid.uuid4())
+    driver.pool = types.SimpleNamespace(uuid=uuid.uuid4())
     driver.spec = pool_models.CloudPoolDriverSpec(connection=uuid.uuid4())
     driver.cloud = mock.Mock()
-    driver.cloud.api.compute.get_limits.return_value.absolute = SimpleNamespace(
+    driver.cloud.api.compute.get_limits.return_value.absolute = types.SimpleNamespace(
         max_total_cores=cores, max_total_ram_size=ram,
         total_cores_used=2, total_ram_used=1024,
     )
@@ -52,7 +52,7 @@ def test_cinder_quota_supports_volume_placement(quota):
     driver = cloud_pool.CloudPoolDriver.__new__(cloud_pool.CloudPoolDriver)
     driver.spec = pool_models.CloudPoolDriverSpec(connection=uuid.uuid4())
     driver.cloud = mock.Mock()
-    driver.cloud.api.block_storage.get_limits.return_value.absolute = SimpleNamespace(
+    driver.cloud.api.block_storage.get_limits.return_value.absolute = types.SimpleNamespace(
         max_total_volume_gigabytes=quota, total_gigabytes_used=1,
     )
     storage = driver.list_storage_pools()[0]
@@ -68,8 +68,8 @@ def test_cinder_quota_supports_volume_placement(quota):
 
 @pytest.fixture
 def driver():
-    return OpenStackDriver(
-        CloudConfig(
+    return openstack.OpenStackDriver(
+        base.CloudConfig(
             uuid.uuid4(),
             "https://identity.example/v3",
             {
@@ -82,8 +82,8 @@ def driver():
 
 
 def test_connection_cannot_adopt_or_delete_another_connections_network(driver):
-    other = OpenStackDriver(
-        CloudConfig(
+    other = openstack.OpenStackDriver(
+        base.CloudConfig(
             uuid.uuid4(),
             "https://identity.example/v3",
             {
@@ -93,7 +93,7 @@ def test_connection_cannot_adopt_or_delete_another_connections_network(driver):
         ),
         connection=driver.api,
     )
-    network = Network(
+    network = v2_network.Network(
         id=str(uuid.uuid4()), description=other.marker("network", uuid.uuid4())
     )
     driver.api.network.networks.return_value = [network]
@@ -105,7 +105,7 @@ def test_connection_cannot_adopt_or_delete_another_connections_network(driver):
 
 def test_network_retries_recover_the_provider_object(driver):
     resource = uuid.uuid4()
-    network = Network(
+    network = v2_network.Network(
         id=str(uuid.uuid4()), description=driver.marker("network", resource)
     )
     driver.api.network.networks.return_value = [network]
@@ -115,7 +115,7 @@ def test_network_retries_recover_the_provider_object(driver):
 
 def test_duplicate_identity_is_an_error_instead_of_arbitrary_adoption(driver):
     resource = uuid.uuid4()
-    network = Network(
+    network = v2_network.Network(
         id=str(uuid.uuid4()), description=driver.marker("network", resource)
     )
     driver.api.network.networks.return_value = [network, network]
@@ -124,26 +124,26 @@ def test_duplicate_identity_is_an_error_instead_of_arbitrary_adoption(driver):
 
 
 def test_foreign_ports_are_not_returned_even_in_a_managed_network(driver):
-    network = Network(
+    network = v2_network.Network(
         id=str(uuid.uuid4()), description=driver.marker("network", uuid.uuid4())
     )
-    owned = Port(id=str(uuid.uuid4()), description=driver.marker("port", uuid.uuid4()))
-    unrelated = Port(id=str(uuid.uuid4()), description="customer port")
+    owned = v2_port.Port(id=str(uuid.uuid4()), description=driver.marker("port", uuid.uuid4()))
+    unrelated = v2_port.Port(id=str(uuid.uuid4()), description="customer port")
     driver.api.network.ports.return_value = [owned, unrelated]
     assert driver.ports(network) == [owned]
 
 
 def test_port_retry_never_allocates_a_second_address(driver):
-    network = Network(
+    network = v2_network.Network(
         id=str(uuid.uuid4()), description=driver.marker("network", uuid.uuid4())
     )
-    subnet = Subnet(
+    subnet = v2_subnet.Subnet(
         id=str(uuid.uuid4()),
         network_id=network.id,
         description=driver.marker("subnet", uuid.uuid4()),
     )
     resource = uuid.uuid4()
-    port = Port(id=str(uuid.uuid4()), description=driver.marker("port", resource))
+    port = v2_port.Port(id=str(uuid.uuid4()), description=driver.marker("port", resource))
     driver.api.network.get_network.return_value = network
     driver.api.network.ports.return_value = [port]
     assert driver.ensure_port(resource, subnet) is port
@@ -152,28 +152,28 @@ def test_port_retry_never_allocates_a_second_address(driver):
 
 def test_machine_create_retry_recovers_server_before_checking_attached_disks():
     adapter = cloud_pool.CloudPoolDriver.__new__(cloud_pool.CloudPoolDriver)
-    adapter.pool = SimpleNamespace(uuid=uuid.uuid4())
+    adapter.pool = types.SimpleNamespace(uuid=uuid.uuid4())
     adapter.cloud = mock.Mock()
     adapter._machine = mock.Mock()
-    machine = SimpleNamespace(uuid=uuid.uuid4())
-    adapter.cloud.volume.return_value = SimpleNamespace(status="in-use")
-    assert adapter.create_machine(machine, [SimpleNamespace(uuid=uuid.uuid4(), index=0)], []) is adapter._machine.return_value
+    machine = types.SimpleNamespace(uuid=uuid.uuid4())
+    adapter.cloud.volume.return_value = types.SimpleNamespace(status="in-use")
+    assert adapter.create_machine(machine, [types.SimpleNamespace(uuid=uuid.uuid4(), index=0)], []) is adapter._machine.return_value
     adapter._machine.assert_called_once_with(adapter.cloud.server.return_value)
     adapter.cloud.volume.assert_not_called()
     adapter.cloud.ensure_server.assert_not_called()
 
 
 def test_machine_delete_retry_retains_disk_ownership_after_server_is_gone(driver):
-    from openstack.block_storage.v3.volume import Volume
+    from openstack.block_storage.v3 import volume as v3_volume
 
-    machine = SimpleNamespace(uuid=uuid.uuid4())
+    machine = types.SimpleNamespace(uuid=uuid.uuid4())
     pool = uuid.uuid4()
     adapter = cloud_pool.CloudPoolDriver.__new__(cloud_pool.CloudPoolDriver)
-    adapter.pool = SimpleNamespace(uuid=pool)
-    adapter.spec = SimpleNamespace(volume_type="__DEFAULT__")
+    adapter.pool = types.SimpleNamespace(uuid=pool)
+    adapter.spec = types.SimpleNamespace(volume_type="__DEFAULT__")
     adapter.cloud = driver
     server = {"id": "server", "metadata": {"exordos": driver.marker("server", machine.uuid)}}
-    volumes = [Volume(id=str(uuid.uuid4()), name="disk", size=1, status="in-use", attachments=[{"server_id": "server"}], metadata={"exordos": driver.marker("volume", uuid.uuid4()), "pool": str(pool), "project": str(uuid.uuid4()), "index": str(i)}) for i in range(2)]
+    volumes = [v3_volume.Volume(id=str(uuid.uuid4()), name="disk", size=1, status="in-use", attachments=[{"server_id": "server"}], metadata={"exordos": driver.marker("volume", uuid.uuid4()), "pool": str(pool), "project": str(uuid.uuid4()), "index": str(i)}) for i in range(2)]
     driver.api.block_storage.volumes.side_effect = lambda **kw: list(volumes)
     driver.api.compute.get_server.return_value = server
     driver.server = mock.Mock(return_value=server)
@@ -208,10 +208,10 @@ def test_machine_delete_retry_retains_disk_ownership_after_server_is_gone(driver
 
 def test_provider_default_egress_is_equivalent_to_explicit_any_address(driver):
     resource = uuid.uuid4()
-    group = SecurityGroup(
+    group = security_group.SecurityGroup(
         id=str(uuid.uuid4()), description=driver.marker("security_group", resource)
     )
-    rule = SecurityGroupRule(
+    rule = security_group_rule.SecurityGroupRule(
         id=str(uuid.uuid4()),
         direction="egress",
         ethertype="IPv4",
@@ -259,21 +259,21 @@ def test_cloud_pool_is_registered_under_its_driver_kind():
 
 
 def test_volume_detach_addresses_the_server_before_the_volume():
-    from types import SimpleNamespace
+    import types
 
-    from gcl_sdk.agents.universal.drivers.cloud import CloudPoolDriver
+    from gcl_sdk.agents.universal.drivers import cloud as cloud_pool
 
-    adapter = CloudPoolDriver.__new__(CloudPoolDriver)
-    adapter.pool = SimpleNamespace(uuid=uuid.uuid4())
+    adapter = cloud_pool.CloudPoolDriver.__new__(cloud_pool.CloudPoolDriver)
+    adapter.pool = types.SimpleNamespace(uuid=uuid.uuid4())
     adapter.cloud = mock.Mock()
-    provider_volume = SimpleNamespace(
+    provider_volume = types.SimpleNamespace(
         id=str(uuid.uuid4()), attachments=[{"server_id": str(uuid.uuid4())}]
     )
     adapter.cloud.volume.return_value = provider_volume
-    adapter.cloud.api.compute.get_server.return_value = SimpleNamespace(
+    adapter.cloud.api.compute.get_server.return_value = types.SimpleNamespace(
         id=provider_volume.attachments[0]["server_id"]
     )
-    adapter.detach_volume(SimpleNamespace(uuid=uuid.uuid4()))
+    adapter.detach_volume(types.SimpleNamespace(uuid=uuid.uuid4()))
     adapter.cloud.api.compute.delete_volume_attachment.assert_called_once_with(
         server=provider_volume.attachments[0]["server_id"], volume=provider_volume.id
     )
@@ -314,7 +314,7 @@ def test_cloud_extensions_reject_incompatible_provider_apis(monkeypatch):
     )
     with pytest.raises(TypeError, match="OpenStackDriver subclass"):
         base.load_driver(
-            CloudConfig(
+            base.CloudConfig(
                 uuid.uuid4(),
                 "https://identity.example/v3",
                 {
@@ -421,10 +421,10 @@ def test_nova_bootstrap_is_gzipped_and_oversized_data_never_reaches_provider(dri
     import base64
     import gzip
     import secrets
-    from types import SimpleNamespace
+    import types
 
     driver.server = mock.Mock(return_value=None)
-    driver.flavor = mock.Mock(return_value=SimpleNamespace(id="flavor"))
+    driver.flavor = mock.Mock(return_value=types.SimpleNamespace(id="flavor"))
     arguments = dict(
         name="gateway",
         pool=uuid.uuid4(),
@@ -452,7 +452,7 @@ def test_nova_accepts_bootstrap_for_more_than_sixteen_endpoints(driver):
     import gzip
     import random
     import string
-    from types import SimpleNamespace
+    import types
 
     from gcl_sdk.cloud import openvpn
 
@@ -502,7 +502,7 @@ def test_nova_accepts_bootstrap_for_more_than_sixteen_endpoints(driver):
         payloads, key=lambda value: len(gzip.compress(value.encode(), mtime=0))
     )
     driver.server = mock.Mock(return_value=None)
-    driver.flavor = mock.Mock(return_value=SimpleNamespace(id="flavor"))
+    driver.flavor = mock.Mock(return_value=types.SimpleNamespace(id="flavor"))
     driver.ensure_server(
         uuid.uuid4(),
         name="gateway",
@@ -524,8 +524,8 @@ def test_owned_provider_session_is_closed_when_driver_is_released():
 
     connection = mock.Mock()
     with mock.patch("openstack.connect", return_value=connection):
-        driver = OpenStackDriver(
-            CloudConfig(
+        driver = openstack.OpenStackDriver(
+            base.CloudConfig(
                 uuid.uuid4(),
                 "https://identity.example/v3",
                 {
@@ -545,8 +545,8 @@ def test_injected_provider_session_remains_owned_by_the_caller():
     import gc
 
     connection = mock.Mock()
-    driver = OpenStackDriver(
-        CloudConfig(
+    driver = openstack.OpenStackDriver(
+        base.CloudConfig(
             uuid.uuid4(),
             "https://identity.example/v3",
             {
@@ -592,7 +592,7 @@ def test_provider_uses_api_credentials_without_yaml_or_environment(monkeypatch):
     monkeypatch.setenv("OS_CLOUD", "must-not-be-loaded")
     monkeypatch.setenv("OS_CLIENT_CONFIG_FILE", "/nonexistent/clouds.yaml")
     monkeypatch.setenv("OS_AUTH_URL", "https://wrong.example/v3")
-    config = CloudConfig(
+    config = base.CloudConfig(
         uuid.uuid4(),
         "https://identity.example/v3",
         {
@@ -604,7 +604,7 @@ def test_provider_uses_api_credentials_without_yaml_or_environment(monkeypatch):
         "openstack.service_description.ServiceDescription._make_proxy",
         return_value=mock.Mock(),
     ):
-        driver = OpenStackDriver(config)
+        driver = openstack.OpenStackDriver(config)
     assert driver.api.config.get_auth_args()["auth_url"] == config.auth_url
     assert (
         driver.api.config.get_auth_args()["application_credential_secret"]
@@ -633,14 +633,14 @@ def test_provider_uses_api_credentials_without_yaml_or_environment(monkeypatch):
     ],
 )
 def test_provider_rejects_incomplete_or_unknown_auth_fields(auth_type, auth):
-    with pytest.raises(ValueError):
-        CloudConfig(
+    with pytest.raises(ValueError, match="[Aa]uthentication"):
+        base.CloudConfig(
             uuid.uuid4(), "https://identity.example/v3", auth, auth_type=auth_type
         )
 
 
 def test_provider_accepts_project_scoped_password_authentication():
-    config = CloudConfig(
+    config = base.CloudConfig(
         uuid.uuid4(),
         "https://identity.example/v3",
         {
@@ -655,7 +655,7 @@ def test_provider_accepts_project_scoped_password_authentication():
         "openstack.service_description.ServiceDescription._make_proxy",
         return_value=mock.Mock(),
     ):
-        driver = OpenStackDriver(config)
+        driver = openstack.OpenStackDriver(config)
     assert driver.api.config.get_auth_args()["project_id"] == "project"
     assert "private-sentinel" not in repr(config)
 
@@ -694,11 +694,11 @@ def test_machine_reports_nova_power(status, expected, power):
     provider = mock.Mock()
     provider.identity.return_value = uuid.uuid4()
     provider.api.network.ports.return_value = []
-    hypervisor = SimpleNamespace(
+    hypervisor = types.SimpleNamespace(
         uuid=uuid.uuid4(),
         driver_spec=pool_models.CloudPoolDriverSpec(connection=uuid.uuid4()),
     )
-    server = SimpleNamespace(
+    server = types.SimpleNamespace(
         flavor={"vcpus": 1, "ram": 1024},
         id="1",
         name="vm",
@@ -708,3 +708,81 @@ def test_machine_reports_nova_power(status, expected, power):
     driver = cloud_pool.CloudPoolDriver(hypervisor, provider=provider)
     machine, _ = driver._machine(server)
     assert (machine.status, machine.power_state) == (expected, power)
+
+
+@pytest.mark.parametrize("cores,ram", [(2, 2048), (1, 2048), (2, 1024)])
+def test_retry_after_nova_resize_timeout_checks_current_target(cores, ram):
+    provider = mock.Mock()
+    compute = provider.api.compute
+    provider.identity.return_value = uuid.uuid4()
+    provider.api.network.ports.return_value = []
+    hypervisor = types.SimpleNamespace(
+        uuid=uuid.uuid4(),
+        driver_spec=pool_models.CloudPoolDriverSpec(connection=uuid.uuid4()),
+    )
+    server = types.SimpleNamespace(
+        id="server",
+        name="vm",
+        flavor={"vcpus": 1, "ram": 1024},
+        metadata={"project": str(uuid.uuid4()), "image": "test"},
+        status="ACTIVE",
+    )
+    provider.server.return_value = server
+    driver = cloud_pool.CloudPoolDriver(hypervisor, provider=provider)
+    machine, _ = driver._machine(server)
+    compute.wait_for_server.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        driver.resize_machine(machine, 2, 2048)
+
+    # A fresh inventory already reports the new size before confirmation.
+    server.status = "VERIFY_RESIZE"
+    server.flavor = {"vcpus": 2, "ram": 2048}
+    driver = cloud_pool.CloudPoolDriver(hypervisor, provider=provider)
+    observed, _ = driver.get_machine(machine.uuid)
+    compute.confirm_server_resize.assert_not_called()
+    runtime = mock.Mock(dp_machine_map={machine.uuid: observed}, dp_port_map={})
+    runtime.load_driver.return_value = driver
+    target = pool_models.MetaMachine(
+        uuid=machine.uuid,
+        pool=hypervisor.uuid,
+        project_id=machine.project_id,
+        name="vm",
+        image="test",
+        boot="hd0",
+        cores=cores,
+        ram=ram,
+        power_state="ON",
+    )
+    compute.confirm_server_resize.side_effect = lambda ref: setattr(
+        server, "status", "ACTIVE"
+    )
+    target.update_on_dp(runtime, [])
+    if (cores, ram) == (2, 2048):
+        compute.confirm_server_resize.assert_called_once_with(server.id)
+        assert target.status == "ACTIVE"
+        # Another worker with a stale snapshot must not repeat the resize.
+        driver.resize_machine(observed, cores, ram)
+        compute.confirm_server_resize.assert_called_once()
+    else:
+        compute.confirm_server_resize.assert_not_called()
+    compute.resize_server.assert_called_once()
+    compute.start_server.assert_not_called()
+    compute.stop_server.assert_not_called()
+
+
+def test_network_group_upgrades_existing_marker_without_recreating(driver):
+    network, resource = uuid.uuid4(), uuid.uuid4()
+    api = driver.api.network
+    group = security_group.SecurityGroup(
+        id=str(uuid.uuid4()), description=driver.marker("security_group", resource)
+    )
+    api.security_groups.return_value = [group]
+    marker = driver.marker(f"security_group:{network}", resource)
+    updated = security_group.SecurityGroup(id=group.id, description=marker)
+    api.update_security_group.return_value = updated
+    assert driver.ensure_security_group(resource, network=network) is updated
+    api.update_security_group.assert_called_once_with(group.id, description=marker)
+    api.security_groups.return_value = [updated]
+    assert driver.ensure_security_group(resource, network=network) is updated
+    api.update_security_group.assert_called_once()
+    api.create_security_group.assert_not_called()

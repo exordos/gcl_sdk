@@ -49,7 +49,6 @@ import uuid as sys_uuid
 
 import pytest
 
-
 CIDR = "10.77.0.0/24"
 SHARED_IP = "10.77.0.9"  # held in both segments, which is the point
 # Somewhere nothing listens: a request the gate lets through fails at the

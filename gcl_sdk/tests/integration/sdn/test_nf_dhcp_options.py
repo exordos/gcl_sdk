@@ -41,7 +41,6 @@ import uuid as sys_uuid
 
 import pytest
 
-
 MTU = 1450
 VNI = 16041
 CIDR = "10.42.4.0/24"

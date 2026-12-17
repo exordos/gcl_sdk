@@ -6,6 +6,7 @@
 
 """Use another Core's nodes as aggregate VM and disk resources."""
 
+import collections
 import copy
 import json
 import uuid
@@ -113,6 +114,10 @@ class CorePoolDriver(models.AbstractPoolDriver):
     def list_storage_pools(self):
         return self._storage_pools(self.cloud.hypervisors())
 
+    @staticmethod
+    def _storage_name(tier, ephemeral):
+        return f"core:{tier}:{'ephemeral' if ephemeral else 'durable'}"
+
     def _storage_pools(self, hosts):
         classes = {}
         for host in hosts:
@@ -121,7 +126,7 @@ class CorePoolDriver(models.AbstractPoolDriver):
                     storage.get("tier", "WARM"),
                     storage.get("ephemeral", True),
                 )
-                key = f"core:{tier}:{'ephemeral' if ephemeral else 'durable'}"
+                key = self._storage_name(tier, ephemeral)
                 value = classes.setdefault(
                     key,
                     {
@@ -158,7 +163,7 @@ class CorePoolDriver(models.AbstractPoolDriver):
             if metadata["machine"].get("pool") == str(self.pool.uuid):
                 yield node, status, metadata
 
-    def _machine(self, node, bootstrap=None):
+    def _machine(self, node, bootstrap=None, observed_ports=None):
         config_status, metadata = bootstrap or self._bootstrap(node)
         target = metadata["machine"]
         machine = models.Machine.restore_from_simple_view(**target)
@@ -167,7 +172,9 @@ class CorePoolDriver(models.AbstractPoolDriver):
         machine.status = node["status"]
         machine.power_state = node.get("power_state")
         ports = []
-        for port in self.cloud.list("port", node=node["uuid"]):
+        if observed_ports is None:
+            observed_ports = self.cloud.list("port", node=node["uuid"])
+        for port in observed_ports:
             if port.get("status") != "ACTIVE":
                 machine.status = "IN_PROGRESS"
             if port.get("mac"):
@@ -198,9 +205,26 @@ class CorePoolDriver(models.AbstractPoolDriver):
     def list_pool_resources(self):
         hosts = self.cloud.hypervisors()
         machines, volumes = [], []
-        for node, status, data in self._nodes():
-            machines.append(self._machine(node, (status, data)))
-            volumes.extend(self._node_volumes(node, data["volumes"]))
+        nodes = self.cloud.list("node")
+        if nodes:
+            configs = {
+                self.cloud.identity("config", config): config
+                for config in self.cloud.list("config", name="provider-bootstrap")
+            }
+            ports = collections.defaultdict(list)
+            for port in self.cloud.list("port"):
+                ports[port.get("node")].append(port)
+            disks = self.cloud.volumes_by_node()
+            for node in nodes:
+                config = configs.get(self.cloud.identity("node", node))
+                if config is None:
+                    raise ValueError("Remote machine bootstrap configuration is missing")
+                data = self.cloud.metadata(config)
+                if data["machine"].get("pool") != str(self.pool.uuid):
+                    continue
+                bootstrap = config["status"], data
+                machines.append(self._machine(node, bootstrap, ports[node["uuid"]]))
+                volumes.extend(self._node_volumes(node, data, disks.get(node["uuid"], {})))
         return self._pool_info(hosts), self._storage_pools(hosts), machines, volumes
 
     def create_machine(self, machine, volumes, ports):
@@ -219,16 +243,7 @@ class CorePoolDriver(models.AbstractPoolDriver):
         )
         if str(sub["project_id"]) != self.cloud.project:
             raise ValueError("Remote subnet belongs to another project")
-        disks = [
-            {
-                "size": v.size,
-                **({"image": v.image} if v.image is not None else {}),
-                "label": "root" if v.index == 0 else str(v.uuid),
-                "tier": v.tier,
-                "ephemeral": v.ephemeral,
-            }
-            for v in volumes
-        ]
+        disks = [self._disk(v) for v in volumes]
         script = bootstrap_script(
             self.cloud.config.connection, machine, volumes, machine.user_data
         )
@@ -262,27 +277,78 @@ class CorePoolDriver(models.AbstractPoolDriver):
             )
         self.cloud.delete("node", machine.uuid)
 
-    def _node_volumes(self, node, targets):
-        observed = self.cloud.client.filter(
-            self.cloud.path("volume"),
-            node=self.cloud.path("node") + node["uuid"],
-            project_id=self.cloud.project,
-        )
-        by_uuid = {v["uuid"]: v for v in observed}
-        for target in targets:
+    @staticmethod
+    def _disk(volume, *, label=None):
+        return {
+            "size": volume.size,
+            **({"image": volume.image} if volume.image is not None else {}),
+            "label": label or ("root" if volume.index == 0 else str(volume.uuid)),
+            "tier": volume.tier,
+            "ephemeral": volume.ephemeral,
+        }
+
+    def _node_volumes(self, node, data, by_uuid=None):
+        if by_uuid is None:
+            observed = self.cloud.client.filter(
+                self.cloud.path("volume"),
+                node=self.cloud.path("node") + node["uuid"],
+                project_id=self.cloud.project,
+            )
+            by_uuid = {v["uuid"]: v for v in observed}
+        remote = uuid.UUID(node["uuid"])
+        for target in data["volumes"]:
             suffix = "root-volume" if target["index"] == 0 else target["uuid"]
-            remote_id = str(uuid.uuid5(uuid.UUID(node["uuid"]), suffix))
-            actual = by_uuid.get(remote_id)
+            actual = by_uuid.get(str(uuid.uuid5(remote, suffix)))
             if actual is not None:
                 volume = models.MachineVolume.restore_from_simple_view(**target)
                 volume.size, volume.status = actual["size"], actual["status"]
                 yield volume
 
+        # Bootstrap is immutable. Disks added later carry their original
+        # index in the label because requests can arrive out of order.
+        for disk in node.get("disk_spec", {}).get("disks", [])[1:]:
+            label = disk["label"]
+            if not label.startswith("exordos-"):
+                continue
+            actual = by_uuid.get(str(uuid.uuid5(remote, label)))
+            if actual is None:
+                continue
+            try:
+                _, index, identity = label.split("-", 2)
+                identity, index = uuid.UUID(identity), int(index)
+            except ValueError:
+                continue
+            if not 1 <= index <= 4096:
+                continue
+            yield models.MachineVolume(
+                uuid=identity,
+                name=str(identity),
+                machine=uuid.UUID(data["machine"]["uuid"]),
+                project_id=uuid.UUID(data["machine"]["project_id"]),
+                index=index,
+                size=actual["size"],
+                status=actual["status"],
+                image=disk.get("image"),
+                tier=disk["tier"],
+                ephemeral=disk["ephemeral"],
+                storage_pool=self._storage_name(disk["tier"], disk["ephemeral"]),
+            )
+
+    @staticmethod
+    def _added_label(volume):
+        return f"exordos-{volume.index}-{volume.uuid}"
+
+    def _find_disk(self, disks, volume):
+        if volume.index == 0:
+            return disks[0]
+        labels = {str(volume.uuid), self._added_label(volume)}
+        return next((d for d in disks[1:] if d["label"] in labels), None)
+
     def list_volumes(self, machine=None):
         return [
             v
             for node, _, data in self._nodes()
-            for v in self._node_volumes(node, data["volumes"])
+            for v in self._node_volumes(node, data)
             if machine is None or v.machine == machine.uuid
         ]
 
@@ -295,16 +361,25 @@ class CorePoolDriver(models.AbstractPoolDriver):
     def create_volume(self, volume):
         if volume.machine is None:
             raise ValueError("Core provider disks must belong to a machine")
-        # Core creates the disks from the node's disk specification atomically
-        # with its VM intent. Until then this is pending, not allocated storage.
-        try:
-            return self.get_volume(volume.uuid)
-        except models.VolumeNotFoundError:
-            pending = models.MachineVolume.restore_from_simple_view(
-                **volume.dump_to_simple_view()
-            )
-            pending.status = "IN_PROGRESS"
-            return pending
+        node = self.cloud.get("node", volume.machine)
+        if node is not None:
+            _, data = self._bootstrap(node)
+            if data["machine"]["pool"] != str(self.pool.uuid):
+                raise ValueError("Remote node belongs to another pool")
+            for observed in self._node_volumes(node, data):
+                if observed.uuid == volume.uuid:
+                    return observed
+            if volume.index != 0:
+                spec = copy.deepcopy(node["disk_spec"])
+                disks = spec["disks"]
+                if self._find_disk(disks, volume) is None:
+                    disks.append(self._disk(volume, label=self._added_label(volume)))
+                    self.cloud.update("node", volume.machine, disk_spec=spec)
+
+        # A new VM receives all disks from create_machine. For an existing
+        # VM, the provider creates and attaches the disk asynchronously.
+        volume.status = "IN_PROGRESS"
+        return volume
 
     def delete_volume(self, volume):
         if any(v.uuid == volume.uuid for v in self.list_volumes()):
@@ -314,13 +389,16 @@ class CorePoolDriver(models.AbstractPoolDriver):
 
     def resize_volume(self, volume):
         for node, _, data in self._nodes():
-            for observed in self._node_volumes(node, data["volumes"]):
+            for observed in self._node_volumes(node, data):
                 if observed.uuid != volume.uuid:
                     continue
                 if volume.size < observed.size:
                     raise ValueError("Shrinking a provider disk is unsupported")
                 spec = copy.deepcopy(node["disk_spec"])
-                spec["disks"][volume.index]["size"] = volume.size
+                disk = self._find_disk(spec["disks"], observed)
+                if disk is None:
+                    raise ValueError("Remote disk identity mismatch")
+                disk["size"] = volume.size
                 self.cloud.update(
                     "node", self.cloud.identity("node", node), disk_spec=spec
                 )
@@ -328,8 +406,10 @@ class CorePoolDriver(models.AbstractPoolDriver):
         raise models.VolumeNotFoundError(volume=volume.uuid)
 
     def attach_volume(self, volume):
-        current = self.get_volume(volume.uuid)
-        if current.machine != volume.machine:
+        # A disk in the node spec is already scheduled for attachment,
+        # even before it appears in the remote volume collection.
+        node = self.cloud.get("node", volume.machine)
+        if node is None or self._find_disk(node["disk_spec"]["disks"], volume) is None:
             raise ValueError("Moving Core provider disks between nodes is unsupported")
 
     def detach_volume(self, volume):

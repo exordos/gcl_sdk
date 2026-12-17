@@ -196,7 +196,7 @@ def test_two_guests_on_one_source_port_are_told_apart(two_guests, tmp_path):
 
     answers = [_answer(path) for path in logs]
 
-    for guest, answer in zip((first, second), answers):
+    for guest, answer in zip((first, second), answers, strict=True):
         assert answer and not answer.startswith("failed"), (
             "%s got no answer while its neighbour used the same source port: "
             "%r" % (guest.name, answer)

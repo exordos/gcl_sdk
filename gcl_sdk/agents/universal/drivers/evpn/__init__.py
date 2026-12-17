@@ -16,10 +16,14 @@
 
 """Public EVPN capability driver classes."""
 
-from gcl_sdk.agents.universal.drivers.evpn.driver import EvpnAgentCapabilityDriver
-from gcl_sdk.agents.universal.drivers.evpn.driver import EvpnNf
-from gcl_sdk.agents.universal.drivers.evpn.driver import EvpnPort
-from gcl_sdk.agents.universal.drivers.evpn.fabric import BgpRr
-from gcl_sdk.agents.universal.drivers.evpn.fabric import EvpnHost
+from gcl_sdk.agents.universal.drivers.evpn import driver
+from gcl_sdk.agents.universal.drivers.evpn import fabric
+
+EvpnAgentCapabilityDriver = driver.EvpnAgentCapabilityDriver
+EvpnNf = driver.EvpnNf
+EvpnPort = driver.EvpnPort
+
+BgpRr = fabric.BgpRr
+EvpnHost = fabric.EvpnHost
 
 __all__ = ["BgpRr", "EvpnAgentCapabilityDriver", "EvpnHost", "EvpnNf", "EvpnPort"]

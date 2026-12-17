@@ -26,14 +26,8 @@ import sys
 
 from gcl_sdk.agents.universal.drivers.evpn import base
 from gcl_sdk.agents.universal.drivers.evpn import sh
-from gcl_sdk.agents.universal.drivers.evpn.hostns.firewall import (
-    _inet_addresses,
-)
-from gcl_sdk.agents.universal.drivers.evpn.hostns.ns import (
-    iptables,
-    iptables_cmd,
-    vni_ns,
-)
+from gcl_sdk.agents.universal.drivers.evpn.hostns import firewall
+from gcl_sdk.agents.universal.drivers.evpn.hostns import ns as hostns_ns
 
 LOG = logging.getLogger(__name__)
 
@@ -53,7 +47,7 @@ def fip_link(public: str) -> str | None:
         target = ipaddress.ip_address(str(public))
     except (ValueError, TypeError):
         return None
-    for ifname, local, plen in _inet_addresses() or ():
+    for ifname, local, plen in firewall._inet_addresses() or ():
         if ifname == "lo" or plen is None:
             continue
         try:
@@ -150,7 +144,7 @@ def delete_fip_arp(public: str) -> None:
 
 def fip_rules(vni: int) -> str:
     """The nat rules of this VRF's egress namespace."""
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     rules = sys.modules[__package__]._iptables_save(ns, "nat")
     if rules is not None:
         return rules
@@ -180,10 +174,10 @@ def fip_mappings(tag: str, vni: int) -> set:
 
 def delete_fip_rules(tag: str, vni: int) -> None:
     """Delete this port's FIP rules by comment."""
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     for line in sys.modules[__package__].fip_rules(vni).splitlines():
         if tag in line and line.startswith("-A "):
-            sh.run(iptables_cmd("-D", *line[len("-A ") :].split(), ns=ns))
+            sh.run(hostns_ns.iptables_cmd("-D", *line[len("-A ") :].split(), ns=ns))
     release_unclaimed_fips(vni)
 
 
@@ -249,7 +243,7 @@ def ensure_fip_nat(private_ip: str, fips: list, tag: str, vni: int) -> None:
     sys.modules[__package__].delete_fip_rules(tag, vni)
     if not fips:
         return
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     for fip in fips or []:
         public = fip.get("public")
         if not public:
@@ -257,7 +251,7 @@ def ensure_fip_nat(private_ip: str, fips: list, tag: str, vni: int) -> None:
         ensure_fip_root(public, tr_ns)
         sys.modules[__package__].announce_fip(public)
         comment = ("-m", "comment", "--comment", tag)
-        iptables(
+        hostns_ns.iptables(
             "-I",
             "PREROUTING",
             "-d",
@@ -270,7 +264,7 @@ def ensure_fip_nat(private_ip: str, fips: list, tag: str, vni: int) -> None:
             ns=ns,
         )
         # At the head, above the namespace's blanket masquerade.
-        iptables(
+        hostns_ns.iptables(
             "-I",
             "POSTROUTING",
             "-s",

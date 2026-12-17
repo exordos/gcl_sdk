@@ -232,6 +232,9 @@ class Machine(
 ):
     """Data plane representation of a pool machine (VM)."""
 
+    # Transient provider state, never part of the machine target.
+    resize_pending = False
+
     user_data = properties.property(types.AllowNone(types.String()), default=None)
 
     cores = properties.property(
@@ -1901,6 +1904,18 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
         dp_machine: Machine = pool.dp_machine_map[self.uuid]
         driver: AbstractPoolDriver = pool.load_driver()
         unknown_action = True
+
+        # The provider can report the new size while confirmation is still
+        # pending. Resolve it before interpreting unknown power as stopped.
+        if getattr(dp_machine, "resize_pending", False) is True:
+            if (dp_machine.cores, dp_machine.ram) == (self.cores, self.ram):
+                driver.resize_machine(dp_machine, self.cores, self.ram)
+                dp_machine, _ = driver.get_machine(self.uuid)
+                pool.dp_machine_map[self.uuid] = dp_machine
+            else:
+                LOG.warning("Pending resize for %s differs from target size", self.uuid)
+            self._from_dp_machine(dp_machine)
+            return
 
         # Power state
         if self.power_state is not None and self.power_state != (

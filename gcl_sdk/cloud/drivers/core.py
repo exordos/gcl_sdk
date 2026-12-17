@@ -8,20 +8,20 @@
 
 import dataclasses
 import json
-from urllib.parse import urlsplit
+from urllib import parse
 import uuid
 
 import bazooka
+from bazooka import client as bazooka_client
 from bazooka import exceptions
-from bazooka.client import SensitiveMicroserviceSession
 
 from gcl_sdk.clients.http import base
 
 
-class CoreSession(SensitiveMicroserviceSession):
+class CoreSession(bazooka_client.SensitiveMicroserviceSession):
     @staticmethod
     def _response_body_for_log(response):
-        return SensitiveMicroserviceSession.SANITIZED_PLUG
+        return bazooka_client.SensitiveMicroserviceSession.SANITIZED_PLUG
 
 
 @dataclasses.dataclass(frozen=True)
@@ -33,7 +33,7 @@ class CoreConfig:
     auth: dict = dataclasses.field(repr=False)
 
     def __post_init__(self):
-        parsed = urlsplit(self.api_url)
+        parsed = parse.urlsplit(self.api_url)
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.hostname
@@ -140,8 +140,22 @@ class CoreDriver:
                 )
                 if self.identity(kind, v) is not None
             ]
+        return [
+            row for row in self._pages(kind, **filters)
+            if self.identity(kind, row) is not None
+        ]
+
+    def volumes_by_node(self):
+        # Volume ownership is checked by deterministic disk ID within each node.
+        result = {}
+        for volume in self._pages("volume"):
+            if volume.get("node") and volume["project_id"] == self.project:
+                node = parse.urlsplit(volume["node"]).path.rstrip("/").split("/")[-1]
+                result.setdefault(node, {})[volume["uuid"]] = volume
+        return result
+
+    def _pages(self, kind, **filters):
         # Pagination is explicit: an omitted page must never look like deletion.
-        result = []
         marker = None
         while True:
             page = self.client.filter(
@@ -151,9 +165,9 @@ class CoreDriver:
                 **({"page_marker": marker} if marker else {}),
                 **filters,
             )
-            result.extend(v for v in page if self.identity(kind, v) is not None)
+            yield from page
             if len(page) < 100:
-                return result
+                return
             next_marker = page[-1]["uuid"]
             if next_marker == marker:
                 raise ValueError("Remote pagination did not advance")
