@@ -8,7 +8,7 @@
 
 import contextlib
 import gzip
-from pathlib import Path
+import pathlib
 import shutil
 import tempfile
 import time
@@ -117,7 +117,7 @@ def resolve(driver, reference):
         driver.api.image.wait_for_delete(found)
         found = None
     with tempfile.TemporaryDirectory(prefix="exordos-cloud-image-") as directory:
-        filename = Path(directory) / "image"
+        filename = pathlib.Path(directory) / "image"
         deadline = time.monotonic() + CONF.openstack_cloud.image_import_timeout
         with contextlib.ExitStack() as stack:
             source = _BoundedReader(stack.enter_context(_open(reference)), deadline)
@@ -140,12 +140,12 @@ def resolve(driver, reference):
         if remaining <= 0:
             raise ValueError("Cloud image import timed out")
         from openstack import exceptions
-        from openstack.image.v2.image import Image
+        from openstack.image.v2 import image as v2_image
 
         if found is None:
             try:
                 found = driver.api.image._create(
-                    Image, id=str(identity), name="exordos-image-" + identity.hex,
+                    v2_image.Image, id=str(identity), name="exordos-image-" + identity.hex,
                     disk_format="qcow2" if magic == b"QFI\xfb" else "raw",
                     container_format="bare", visibility="private",
                     description=driver.marker("image", identity),

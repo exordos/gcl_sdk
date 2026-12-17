@@ -4,6 +4,7 @@
 # You may obtain a copy of the License at
 # http://www.apache.org/licenses/LICENSE-2.0
 
+import collections
 import uuid
 
 from gcl_sdk.agents.universal.drivers import pool as models
@@ -40,12 +41,19 @@ class CloudPoolDriver(models.AbstractPoolDriver):
             raise ValueError("Cloud pool credentials must be resolved by Core")
         self.cloud = provider
 
-    def _machine(self, server):
+    def _flavor(self, server, flavors=None):
         flavor = server.flavor
         if "vcpus" not in flavor:
-            flavor = self.cloud.api.compute.get_flavor(
-                flavor.get("id") or flavor["original_name"]
-            )
+            key = flavor.get("id") or flavor["original_name"]
+            if flavors is not None and key in flavors:
+                return flavors[key]
+            flavor = self.cloud.api.compute.get_flavor(key)
+            if flavors is not None:
+                flavors[key] = flavor
+        return flavor
+
+    def _machine(self, server, ports=None, flavors=None):
+        flavor = self._flavor(server, flavors)
         # A stopped server has converged when the requested power is OFF.
         state, power = {
             "ACTIVE": ("ACTIVE", "ON"),
@@ -64,9 +72,12 @@ class CloudPoolDriver(models.AbstractPoolDriver):
             image=server.metadata["image"],
             boot="hd0",
         )
+        machine.resize_pending = server.status == "VERIFY_RESIZE"
+        if ports is None:
+            ports = self.cloud.api.network.ports(device_id=server.id)
         ports = tuple(
             self._port(p)
-            for p in self.cloud.api.network.ports(device_id=server.id)
+            for p in ports
             if self.cloud.identity(p, "port")
         )
         return machine, ports
@@ -80,7 +91,7 @@ class CloudPoolDriver(models.AbstractPoolDriver):
             status="ACTIVE",
         )
 
-    def _volume(self, volume):
+    def _volume(self, volume, servers=None):
         metadata = volume.metadata
         attachments = volume.attachments or []
         machine = (
@@ -89,7 +100,13 @@ class CloudPoolDriver(models.AbstractPoolDriver):
             else None
         )
         if attachments:
-            server = self.cloud.api.compute.get_server(attachments[0]["server_id"])
+            server_id = attachments[0]["server_id"]
+            server = servers.get(server_id) if servers is not None else None
+            if server is None:
+                # A concurrent attachment can postdate the Nova listing.
+                server = self.cloud.api.compute.get_server(server_id)
+                if servers is not None:
+                    servers[server_id] = server
             machine = self.cloud.identity(server, "server")
         return models.MachineVolume(
             uuid=self.cloud.identity(volume, "volume"),
@@ -145,15 +162,28 @@ class CloudPoolDriver(models.AbstractPoolDriver):
         ]
 
     def list_pool_resources(self):
-        return (
-            self.get_pool_info(),
-            self.list_storage_pools(),
-            self.list_machines(),
-            self.list_volumes(),
-        )
+        servers = {s.id: s for s in self.cloud.servers(self.pool.uuid)}
+        machines = self._machines(servers)
+        volumes = [
+            self._volume(v, servers) for v in self.cloud.volumes(self.pool.uuid)
+        ]
+        return self.get_pool_info(), self.list_storage_pools(), machines, volumes
+
+    def _machines(self, servers):
+        if not servers:
+            return []
+        ports = collections.defaultdict(list)
+        for port in self.cloud.api.network.ports():
+            if port.device_id in servers:
+                ports[port.device_id].append(port)
+        flavors = {}
+        return [
+            self._machine(server, ports[server.id], flavors)
+            for server in servers.values()
+        ]
 
     def list_machines(self):
-        return [self._machine(s) for s in self.cloud.servers(self.pool.uuid)]
+        return self._machines({s.id: s for s in self.cloud.servers(self.pool.uuid)})
 
     def get_machine(self, machine):
         server = self.cloud.server(machine, self.pool.uuid)
@@ -192,23 +222,53 @@ class CloudPoolDriver(models.AbstractPoolDriver):
         )
         return self._machine(self.cloud.api.compute.get_server(server.id))
 
+    def _machine_volumes(self, machine, server):
+        for volume in self.cloud.volumes(self.pool.uuid):
+            if volume.attachments:
+                if server and volume.attachments[0]["server_id"] == server.id:
+                    yield volume
+            elif volume.metadata.get("deleting_machine") == str(machine.uuid):
+                # Retry cleanup after Nova already removed the server.
+                yield volume
+
+    def _check_identity(self, obj, kind, resource):
+        if (
+            self.cloud.identity(obj, kind) != resource
+            or obj.metadata.get("pool") != str(self.pool.uuid)
+        ):
+            raise ValueError(f"Cloud {kind} identity mismatch")
+
     def delete_machine(self, machine, delete_volumes=True):
         server = self.cloud.server(machine.uuid, self.pool.uuid)
-        volumes = list(self.list_volumes(machine)) if delete_volumes else []
-        for volume in volumes:
-            external = self.cloud.volume(volume.uuid, self.pool.uuid)
-            if external is not None:
-                self.cloud.api.block_storage.set_volume_metadata(
-                    external.id, deleting_machine=str(machine.uuid)
-                )
+        storage = self.cloud.api.block_storage
+        pending = {}
+        if delete_volumes:
+            for volume in self._machine_volumes(machine, server):
+                pending[volume.id] = self.cloud.identity(volume, "volume")
+                if volume.metadata.get("deleting_machine") != str(machine.uuid):
+                    storage.set_volume_metadata(
+                        volume.id, deleting_machine=str(machine.uuid)
+                    )
         if server:
-            self.cloud.delete_server(server)
-        for volume in volumes:
-            self.delete_volume(volume)
+            current = self.cloud.api.compute.get_server(server.id)
+            self._check_identity(current, "server", machine.uuid)
+            self.cloud.delete_server(current)
+        for provider_id, resource in pending.items():
+            current = storage.get_volume(provider_id)
+            self._check_identity(current, "volume", resource)
+            if current.metadata.get("deleting_machine") != str(machine.uuid):
+                raise ValueError("Cloud volume deletion marker mismatch")
+            self.cloud.delete_volume(current)
 
     def list_volumes(self, machine=None):
-        volumes = [self._volume(v) for v in self.cloud.volumes(self.pool.uuid)]
-        return [v for v in volumes if machine is None or v.machine == machine.uuid]
+        if machine is None:
+            servers = {s.id: s for s in self.cloud.servers(self.pool.uuid)}
+            volumes = self.cloud.volumes(self.pool.uuid)
+        else:
+            server = self.cloud.server(machine.uuid, self.pool.uuid)
+            servers = {server.id: server} if server else {}
+            volumes = self._machine_volumes(machine, server)
+        return [self._volume(v, servers) for v in volumes]
 
     def get_volume(self, volume):
         external = self.cloud.volume(volume, self.pool.uuid)
@@ -285,11 +345,18 @@ class CloudPoolDriver(models.AbstractPoolDriver):
 
     def resize_machine(self, machine, cores, ram):
         server = self.cloud.server(machine.uuid, self.pool.uuid)
-        target = self.cloud.flavor(cores, ram)
-        self.cloud.api.compute.resize_server(server.id, flavor=target.id)
-        server = self.cloud.api.compute.wait_for_server(
-            server, status="VERIFY_RESIZE", wait=300
-        )
+        if server.status != "VERIFY_RESIZE":
+            if machine.resize_pending:
+                # Nova already left verification since the inventory read.
+                return
+            target = self.cloud.flavor(cores, ram)
+            self.cloud.api.compute.resize_server(server.id, flavor=target.id)
+            server = self.cloud.api.compute.wait_for_server(
+                server, status="VERIFY_RESIZE", wait=300
+            )
+        flavor = self._flavor(server)
+        if (flavor["vcpus"], flavor["ram"]) != (cores, ram):
+            raise ValueError("Pending Nova resize does not match the requested size")
         self.cloud.api.compute.confirm_server_resize(server.id)
 
     def set_machine_cores(self, machine, cores):

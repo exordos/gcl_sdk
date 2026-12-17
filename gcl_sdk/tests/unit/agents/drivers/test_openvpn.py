@@ -102,14 +102,14 @@ def test_explicit_roles_override_uuid_order(own_role, peer_role, serves):
     [("client", "client"), ("server", "server"), ("invalid", "auto"), ([], "auto")],
 )
 def test_incompatible_roles_are_rejected(own_role, peer_role):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Endpoint role|Full mesh"):
         openvpn.serves(uuid.uuid4(), uuid.uuid4(), own_role, peer_role)
 
 
 def test_outbound_only_endpoint_has_no_listener_or_advertised_address(material):
     _, nodes = material
     first, middle, last = sorted(nodes)
-    for own, role in zip((first, middle, last), ("client", "auto", "server")):
+    for own, role in zip((first, middle, last), ("client", "auto", "server"), strict=True):
         nodes[own]["role"] = role
     nodes[first]["endpoint"] = None
     for client, server in ((first, middle), (first, last), (middle, last)):
@@ -240,10 +240,10 @@ def test_invalid_managed_filename_cannot_write_outside_resource_directory():
 
 
 def test_agent_can_restore_metadata_before_reading_configuration_from_disk(material):
-    from gcl_sdk.agents.universal.drivers.openvpn import OpenVPNLink
+    from gcl_sdk.agents.universal.drivers import openvpn as drivers_openvpn
 
     own, bundle = next(iter(bundles(material).items()))
-    model = OpenVPNLink.restore_from_simple_view(uuid=str(own))
+    model = drivers_openvpn.OpenVPNLink.restore_from_simple_view(uuid=str(own))
     with (
         mock.patch.object(openvpn, "read_bundle", return_value=bundle),
         mock.patch.object(openvpn, "connected", return_value=True),

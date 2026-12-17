@@ -11,10 +11,10 @@ import uuid
 import weakref
 
 from gcl_sdk.cloud import images
-from gcl_sdk.cloud.drivers.base import CloudDriver
+from gcl_sdk.cloud.drivers import base
 
 
-class OpenStackDriver(CloudDriver):
+class OpenStackDriver(base.CloudDriver):
     """Manage only resources bearing this connection's ownership marker."""
 
     def __init__(self, config, connection=None):
@@ -152,13 +152,21 @@ class OpenStackDriver(CloudDriver):
         self._require(port, "port")
         self.api.network.delete_port(port.id, ignore_missing=True)
 
+    def _pool_objects(self, objects, kind, pool):
+        managed = {}
+        for obj in objects:
+            identity = self.identity(obj, kind)
+            if identity is None:
+                continue
+            if pool is not None and obj.metadata.get("pool") != str(pool):
+                continue
+            if identity in managed:
+                raise RuntimeError(f"Duplicate managed {kind} identity: {identity}")
+            managed[identity] = obj
+        return list(managed.values())
+
     def servers(self, pool=None):
-        return [
-            s
-            for s in self.api.compute.servers(details=True)
-            if self.identity(s, "server")
-            and (pool is None or (s.metadata or {}).get("pool") == str(pool))
-        ]
+        return self._pool_objects(self.api.compute.servers(details=True), "server", pool)
 
     def server(self, resource, pool=None):
         return self._find(self.servers(pool), "server", resource)
@@ -240,12 +248,9 @@ class OpenStackDriver(CloudDriver):
         self.api.compute.wait_for_delete(server, wait=180)
 
     def volumes(self, pool=None):
-        return [
-            v
-            for v in self.api.block_storage.volumes(details=True)
-            if self.identity(v, "volume")
-            and (pool is None or (v.metadata or {}).get("pool") == str(pool))
-        ]
+        return self._pool_objects(
+            self.api.block_storage.volumes(details=True), "volume", pool
+        )
 
     def volume(self, resource, pool=None):
         return self._find(self.volumes(pool), "volume", resource)
@@ -331,18 +336,64 @@ class OpenStackDriver(CloudDriver):
             description=self.marker("floating_ip", self.identity(port, "port")),
         )
 
-    def ensure_security_group(self, resource):
-        found = self._find(
-            self.api.network.security_groups(), "security_group", resource
-        )
-        if found is None:
-            found = self.api.network.create_security_group(
-                name=str(resource), description=self.marker("security_group", resource)
+    def delete_network_security_groups(self, network):
+        api = self.api.network
+        groups = [
+            group for group in api.security_groups()
+            if self.identity(group, f"security_group:{network}") is not None
+        ]
+        # Break cyclic references before deleting either group.
+        for group in groups:
+            for rule in api.security_group_rules(security_group_id=group.id):
+                if rule.get("remote_group_id"):
+                    api.delete_security_group_rule(rule.id)
+        for group in groups:
+            api.delete_security_group(group.id)
+
+    def security_group_index(self, network):
+        """Index network and legacy markers for one reconciliation pass."""
+        index = {}
+        for group in self.api.network.security_groups():
+            for kind in (f"security_group:{network}", "security_group"):
+                resource = self.identity(group, kind)
+                if resource is not None:
+                    index.setdefault((kind, resource), []).append(group)
+                    break
+        return index
+
+    def ensure_security_group(self, resource, *, network=None, index=None):
+        kind = f"security_group:{network}" if network else "security_group"
+        api = self.api.network
+        if index is None:
+            index = self.security_group_index(network)
+        resource = uuid.UUID(str(resource))
+        key = (kind, resource)
+        candidates = index.get(key, ())
+        if candidates is None:
+            raise RuntimeError(f"Security group write outcome uncertain: {resource}")
+        found = self._find(candidates, kind, resource)
+        if found is not None:
+            return found
+        legacy = ("security_group", resource)
+        old = network and self._find(index.get(legacy, ()), *legacy)
+        # A timed-out write may have succeeded. Block retries for this key
+        # until the next pass rebuilds the index from Neutron.
+        index[key] = None
+        if old:
+            # Upgrade a deterministic, connection-owned group in place.
+            found = api.update_security_group(
+                old.id, description=self.marker(kind, resource)
             )
+            del index[legacy]
+        else:
+            found = api.create_security_group(
+                name=str(resource), description=self.marker(kind, resource)
+            )
+        index[key] = [found]
         return found
 
-    def security_group(self, resource, rules):
-        found = self.ensure_security_group(resource)
+    def security_group(self, resource, rules, *, network=None, index=None):
+        found = self.ensure_security_group(resource, network=network, index=index)
         fields = (
             "direction",
             "ethertype",
@@ -374,6 +425,6 @@ class OpenStackDriver(CloudDriver):
         for key in desired - actual.keys():
             self.api.network.create_security_group_rule(
                 security_group_id=found.id,
-                **{f: value for f, value in zip(fields, key) if value is not None},
+                **{f: value for f, value in zip(fields, key, strict=True) if value is not None},
             )
         return found
