@@ -1,7 +1,7 @@
 #    Copyright 2026 Genesis Corporation.
 #    Licensed under the Apache License, Version 2.0 (the "License")
 
-from types import SimpleNamespace
+import types
 from unittest import mock
 import uuid
 
@@ -17,9 +17,9 @@ from gcl_sdk.cloud.drivers import openstack
 
 def inventory_pool(count=3):
     api = mock.Mock()
-    config = SimpleNamespace(connection=uuid.uuid4())
+    config = types.SimpleNamespace(connection=uuid.uuid4())
     provider = openstack.OpenStackDriver(config, connection=api)
-    hypervisor = SimpleNamespace(
+    hypervisor = types.SimpleNamespace(
         uuid=uuid.uuid4(),
         driver_spec=pool.CloudPoolDriverSpec(connection=config.connection),
     )
@@ -73,7 +73,7 @@ def inventory_pool(count=3):
     api.network.ports.return_value = ports
     api.block_storage.volumes.return_value = volumes
     api.block_storage.get_volume.side_effect = {v.id: v for v in volumes}.__getitem__
-    machine = SimpleNamespace(uuid=provider.identity(servers[0], "server"))
+    machine = types.SimpleNamespace(uuid=provider.identity(servers[0], "server"))
     return driver, machine, servers, volumes
 
 
@@ -97,7 +97,7 @@ def test_remote_pool_inventory(count):
     from gcl_sdk.agents.universal.drivers import core_pool
     from gcl_sdk.cloud.drivers import core
 
-    config = SimpleNamespace(connection=uuid.uuid4(), project_id=uuid.uuid4())
+    config = types.SimpleNamespace(connection=uuid.uuid4(), project_id=uuid.uuid4())
     api = mock.Mock()
     provider = core.CoreDriver(config, client=api)
     provider.hypervisors = mock.Mock(return_value=[])
@@ -178,7 +178,7 @@ def test_remote_pool_inventory(count):
 def test_group_create_timeout_does_not_duplicate_the_group():
     api = mock.Mock()
     provider = openstack.OpenStackDriver(
-        SimpleNamespace(connection=uuid.uuid4()), connection=api
+        types.SimpleNamespace(connection=uuid.uuid4()), connection=api
     )
     network, group = uuid.uuid4(), uuid.uuid4()
     groups = []
@@ -265,3 +265,70 @@ def test_machine_delete_rechecks_only_selected_resources(changed):
         mock.call(v.id)
         for v in disks[: 0 if changed == "server" else 1 if changed else 2]
     ]
+
+
+def test_neutron_inventory_is_scoped_and_invalidated_before_writes():
+    driver = openstack.OpenStackDriver(
+        types.SimpleNamespace(connection=uuid.uuid4()), connection=mock.Mock()
+    )
+    api = driver.api.network
+    net_id, router_id = uuid.uuid4(), uuid.uuid4()
+    network = mock.Mock(id="net", get={"description": driver.marker("network", net_id)}.get)
+    router = mock.Mock(id="router", get={"description": driver.marker("router", router_id)}.get)
+    api.networks.return_value = [network]
+    api.routers.return_value = [router]
+    api.ports.return_value = [mock.Mock(fixed_ips=[{"subnet_id": str(i)} for i in range(100)])]
+    for iteration in (1, 2):
+        with openstack.network_inventory():
+            for i in range(100):
+                subnet = mock.Mock(
+                    id=str(i), get={"description": driver.marker("subnet", uuid.uuid4())}.get
+                )
+                assert driver.ensure_network(net_id, "net") is network
+                assert driver.ensure_router(router_id, subnet) is router
+            assert api.networks.call_count == api.routers.call_count == iteration
+            assert api.ports.call_count == iteration
+            api.add_interface_to_router.assert_not_called()
+    with openstack.network_inventory():
+        assert driver.network(net_id) is network
+        api.delete_network.side_effect = TimeoutError
+        with pytest.raises(TimeoutError):
+            driver.delete_network(network)
+        api.networks.return_value = []
+        assert driver.network(net_id) is None
+
+
+def test_gateway_server_inventory_is_fresh_after_deletion():
+    api = mock.Mock()
+    driver = openstack.OpenStackDriver(types.SimpleNamespace(connection=uuid.uuid4()), api)
+    pool_id, endpoint = uuid.uuid4(), uuid.uuid4()
+    gateway = server.Server(
+        id=str(uuid.uuid4()),
+        metadata={"pool": str(pool_id), "exordos": driver.marker("server", endpoint)},
+    )
+    api.compute.servers.side_effect = [[gateway], []]
+    with openstack.network_inventory():
+        assert driver.server(endpoint, pool_id) is gateway
+        assert driver.server(uuid.uuid4(), pool_id) is None
+        api.compute.servers.assert_called_once_with(details=True)
+        driver.delete_server(gateway)
+        assert driver.server(endpoint, pool_id) is None
+    assert api.compute.servers.call_count == 2
+
+
+@pytest.mark.parametrize("status, task", [("DELETED", None), ("ACTIVE", "deleting")])
+def test_server_deletion_in_progress_is_not_resubmitted(status, task):
+    api = mock.Mock()
+    driver = openstack.OpenStackDriver(types.SimpleNamespace(connection=uuid.uuid4()), api)
+    gateway = server.Server(
+        id=str(uuid.uuid4()),
+        metadata={"exordos": driver.marker("server", uuid.uuid4())},
+        status=status,
+        task_state=task,
+    )
+    driver.delete_server(gateway)
+    api.compute.delete_server.assert_not_called()
+    if task == "deleting":
+        api.compute.wait_for_delete.assert_called_once_with(gateway, wait=180)
+    else:
+        api.compute.wait_for_delete.assert_not_called()

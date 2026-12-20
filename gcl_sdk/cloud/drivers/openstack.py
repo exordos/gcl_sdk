@@ -5,6 +5,8 @@
 # http://www.apache.org/licenses/LICENSE-2.0
 
 import base64
+import contextlib
+import contextvars
 import gzip
 import logging
 import uuid
@@ -13,12 +15,24 @@ import weakref
 from gcl_sdk.cloud import images
 from gcl_sdk.cloud.drivers import base
 
+_inventory = contextvars.ContextVar("openstack_inventory", default=None)
 
-class OpenStackDriver(base.CloudDriver):
+
+@contextlib.contextmanager
+def network_inventory():
+    """Limit OpenStack observations to this reconciliation iteration."""
+    token = _inventory.set({})
+    try:
+        yield
+    finally:
+        _inventory.reset(token)
+
+
+class OpenStackDriver:
     """Manage only resources bearing this connection's ownership marker."""
 
-    def __init__(self, config, connection=None):
-        super().__init__(config)
+    def __init__(self, config: base.CloudConfig, connection=None):
+        self.config = config
         owned_connection = connection is None
         if connection is None:
             import openstack
@@ -72,13 +86,44 @@ class OpenStackDriver(base.CloudDriver):
             raise ValueError(f"Refusing unmanaged {kind} operation")
         return obj
 
+    def _read(self, key, load):
+        cache = _inventory.get()
+        if cache is None:
+            return load()
+        entries = cache.setdefault(self, {})
+        if key not in entries:
+            entries[key] = load()
+        return entries[key]
+
+    def _invalidate(self, *keys):
+        cache = _inventory.get()
+        if cache is not None:
+            entries = cache.get(self, {})
+            for key in keys:
+                entries.pop(key, None)
+
+    def _index(self, kind, listing):
+        def load():
+            index = {}
+            for obj in listing():
+                if identity := self.identity(obj, kind):
+                    index.setdefault(identity, []).append(obj)
+            return index
+
+        return self._read(kind, load)
+
+    def network(self, resource):
+        index = self._index("network", self.api.network.networks)
+        return self._find(index.get(uuid.UUID(str(resource)), ()), "network", resource)
+
     def networks(self):
         return [n for n in self.api.network.networks() if self.identity(n, "network")]
 
     def ensure_network(self, resource, name):
-        found = self._find(self.networks(), "network", resource)
+        found = self.network(resource)
         if found:
             return found
+        self._invalidate("network", "networks_by_id")
         return self.api.network.create_network(
             name=name,
             description=self.marker("network", resource),
@@ -88,6 +133,7 @@ class OpenStackDriver(base.CloudDriver):
 
     def delete_network(self, network):
         self._require(network, "network")
+        self._invalidate("network", "networks_by_id")
         self.api.network.delete_network(network.id, ignore_missing=True)
 
     def subnets(self, network):
@@ -132,7 +178,15 @@ class OpenStackDriver(base.CloudDriver):
 
     def ensure_port(self, resource, subnet, **attributes):
         self._require(subnet, "subnet")
-        network = self.api.network.get_network(subnet.network_id)
+        network = None
+        if _inventory.get() is not None:
+            def networks_by_id():
+                index = self._index("network", self.api.network.networks)
+                return {n.id: n for group in index.values() for n in group}
+
+            network = self._read("networks_by_id", networks_by_id).get(subnet.network_id)
+        if network is None:
+            network = self.api.network.get_network(subnet.network_id)
         found = self._find(self.ports(network), "port", resource)
         if found:
             return found
@@ -169,7 +223,13 @@ class OpenStackDriver(base.CloudDriver):
         return self._pool_objects(self.api.compute.servers(details=True), "server", pool)
 
     def server(self, resource, pool=None):
-        return self._find(self.servers(pool), "server", resource)
+        # _pool_objects checks ownership and rejects duplicate identities.
+        indexes = self._read("servers", dict)
+        if pool not in indexes:
+            indexes[pool] = {
+                self.identity(obj, "server"): obj for obj in self.servers(pool)
+            }
+        return indexes[pool].get(uuid.UUID(str(resource)))
 
     def flavor(self, cores, ram):
         matches = [
@@ -240,11 +300,17 @@ class OpenStackDriver(base.CloudDriver):
             ]
         else:
             attributes["image_id"] = images.resolve(self, image).id
+        self._invalidate("servers")
         return self.api.compute.create_server(**attributes)
 
     def delete_server(self, server):
         self._require(server, "server")
-        self.api.compute.delete_server(server.id, ignore_missing=True)
+        self._invalidate("servers")
+        # Nova may still list the server after wait_for_delete saw DELETED.
+        if server.status == "DELETED":
+            return
+        if server.task_state != "deleting":
+            self.api.compute.delete_server(server.id, ignore_missing=True)
         self.api.compute.wait_for_delete(server, wait=180)
 
     def volumes(self, pool=None):
@@ -296,7 +362,8 @@ class OpenStackDriver(base.CloudDriver):
 
     def ensure_router(self, resource, subnet, external_network=None):
         self._require(subnet, "subnet")
-        found = self._find(self.api.network.routers(), "router", resource)
+        index = self._index("router", self.api.network.routers)
+        found = self._find(index.get(uuid.UUID(str(resource)), ()), "router", resource)
         if found is None:
             attrs = {
                 "name": str(resource),
@@ -304,18 +371,25 @@ class OpenStackDriver(base.CloudDriver):
             }
             if external_network:
                 attrs["external_gateway_info"] = {"network_id": external_network}
+            self._invalidate("router")
             found = self.api.network.create_router(**attrs)
-        attached = any(
-            ip["subnet_id"] == subnet.id
-            for p in self.api.network.ports(device_id=found.id)
-            for ip in p.fixed_ips
-        )
-        if not attached:
+
+        def interfaces():
+            return {
+                ip["subnet_id"]
+                for p in self.api.network.ports(device_id=found.id)
+                for ip in p.fixed_ips
+            }
+
+        key = ("interfaces", found.id)
+        if subnet.id not in self._read(key, interfaces):
+            self._invalidate(key)
             self.api.network.add_interface_to_router(found.id, subnet_id=subnet.id)
         return found
 
     def delete_router(self, router):
         self._require(router, "router")
+        self._invalidate("router", ("interfaces", router.id))
         for port in self.api.network.ports(device_id=router.id):
             if port.device_owner.startswith("network:router_interface"):
                 self.api.network.remove_interface_from_router(

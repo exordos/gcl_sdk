@@ -4,7 +4,6 @@
 # You may obtain a copy of the License at
 # http://www.apache.org/licenses/LICENSE-2.0
 
-import abc
 import dataclasses
 import importlib.metadata
 from urllib import parse
@@ -86,41 +85,7 @@ class CloudConfig:
             raise ValueError("Invalid or incomplete OpenStack authentication fields")
 
 
-class CloudDriver(abc.ABC):
-    """Bootstrap contract for OpenStack-family provider drivers.
-
-    The current compute/network adapters also use the OpenStackDriver API;
-    extension entry points must subclass OpenStackDriver. This is not a
-    portable interface for unrelated cloud APIs.
-
-    Core supplies credentials directly; they never belong to a pool target.
-    """
-
-    def __init__(self, config: CloudConfig):
-        self.config = config
-
-    @abc.abstractmethod
-    def ensure_network(self, resource, name):
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def ensure_subnet(self, resource, network, cidr, **attributes):
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def ensure_port(self, resource, subnet, **attributes):
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def ensure_server(self, resource, **attributes):
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def ensure_volume(self, resource, **attributes):
-        raise NotImplementedError
-
-
-def load_driver(config: CloudConfig) -> CloudDriver:
+def load_driver(config: CloudConfig):
     from gcl_sdk.cloud.drivers import openstack
 
     if config.driver == "openstack":
