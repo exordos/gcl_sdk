@@ -18,20 +18,16 @@
 import ipaddress
 import json
 import logging
+import os
 import re
+import shlex
 import subprocess
 
 from gcl_sdk.agents.universal.drivers import evpn_records
 from gcl_sdk.agents.universal.drivers.evpn import base
 from gcl_sdk.agents.universal.drivers.evpn import flows
 from gcl_sdk.agents.universal.drivers.evpn import sh
-from gcl_sdk.agents.universal.drivers.evpn.hostns.ns import (
-    ensure_rule,
-    iptables_cmd,
-    netns_names,
-    saved_rules,
-    vni_ns,
-)
+from gcl_sdk.agents.universal.drivers.evpn.hostns import ns as hostns_ns
 
 LOG = logging.getLogger(__name__)
 
@@ -138,7 +134,7 @@ def ensure_published_reachable(vni: int) -> None:
 
     Installed above the guard's drops; stale grants removed after install.
     """
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     gw = "gw%d" % vni
     keys = set()
     for entry in published_addresses():
@@ -146,7 +142,7 @@ def ensure_published_reachable(vni: int) -> None:
         if spec is None:
             continue
         keys.add(guard_key(" ".join(spec)))
-        ensure_rule(
+        hostns_ns.ensure_rule(
             "FORWARD",
             *spec,
             "-m",
@@ -166,7 +162,7 @@ def _tagged_forward(ns: str, tag: str) -> list:
     """The namespace's FORWARD rules carrying ``tag``, as iptables-save says."""
     return [
         line
-        for line in saved_rules(ns, "filter").splitlines()
+        for line in hostns_ns.saved_rules(ns, "filter").splitlines()
         if tag in line and line.startswith("-A FORWARD ")
     ]
 
@@ -177,14 +173,14 @@ def _drop_stale_forward(ns: str, tag: str, keys: set, what: str) -> None:
         if guard_key(line) in keys:
             continue
         rule = line[len("-A FORWARD ") :].split()
-        cmd = iptables_cmd("-D", "FORWARD", *rule, ns=ns, table="filter")
+        cmd = hostns_ns.iptables_cmd("-D", "FORWARD", *rule, ns=ns, table="filter")
         if sh.try_run(cmd) is None:
             LOG.warning("evpn: could not drop a stale %s: %s", what, line)
 
 
 def vnis_on_host() -> list:
     """The VNIs this host currently holds a namespace for."""
-    found = map(evpn_records.ns_vni, netns_names())
+    found = map(evpn_records.ns_vni, hostns_ns.netns_names())
     return sorted(vni for vni in found if vni is not None)
 
 
@@ -198,7 +194,7 @@ def published_is_installed(vni: int) -> bool:
     wanted = {guard_key(" ".join(spec)) for spec in specs if spec is not None}
     if not wanted:
         return True
-    have = {guard_key(line) for line in _tagged_forward(vni_ns(vni), PUBLISHED_TAG)}
+    have = {guard_key(line) for line in _tagged_forward(hostns_ns.vni_ns(vni), PUBLISHED_TAG)}
     return wanted <= have
 
 
@@ -275,8 +271,8 @@ def transfer_net() -> str:
     return "%d.%d.0.0/16" % base.EGRESS_TRANSFER_BASE
 
 
-def underlay_prefixes() -> list[str]:
-    """Every network this host is directly attached to (the underlay).
+def connected_prefixes() -> list[str]:
+    """Every network this host is directly attached to, regardless of role.
 
     Excludes the transfer range (see `transfer_net`). An unreadable snapshot
     aborts reconciliation so existing egress guards remain installed.
@@ -314,14 +310,14 @@ def internal_destinations() -> list[str]:
     this host's own addresses (a /32 on ``lo``, e.g. a router id, has no
     on-link route, yet is the host's every service).
     """
-    underlay = underlay_prefixes()
+    connected = connected_prefixes()
     addresses = host_addresses()
     if addresses is None:
         raise RuntimeError("evpn: cannot read host addresses; egress guard unchanged")
     space = [ipaddress.ip_network(p) for p in INTERNAL_SPACE]
     prefixes = list(INTERNAL_SPACE) + [transfer_net()]
     own = ["%s/32" % address for address in sorted(addresses)]
-    for prefix in underlay + own:
+    for prefix in connected + own:
         network = ipaddress.ip_network(prefix, strict=False)
         if any(
             network.version == known.version and network.subnet_of(known)
@@ -344,7 +340,7 @@ def ensure_transfer_forwarding(vni: int) -> None:
     """
     upl = "upl%d" % vni
     for spec in (["-i", upl], ["-o", upl]):
-        ensure_rule(
+        hostns_ns.ensure_rule(
             "FORWARD",
             *spec,
             "-m",
@@ -367,7 +363,7 @@ def ensure_fabric_guard(vni: int) -> None:
     the guests' leg, with ESTABLISHED accepted above them: FIP ingress and
     its replies cross this chain too. Install before remove.
     """
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     gw = "gw%d" % vni
     wanted, keys = [], set()
     established = [
@@ -389,14 +385,147 @@ def ensure_fabric_guard(vni: int) -> None:
     for spec in wanted:
         keys.add(guard_key(" ".join(spec)))
         rule = spec + ["-m", "comment", "--comment", FABRIC_GUARD_TAG, "-j", "DROP"]
-        ensure_rule("FORWARD", *rule, ns=ns, table="filter", head=True)
+        hostns_ns.ensure_rule("FORWARD", *rule, ns=ns, table="filter", head=True)
     # Each head-insert lands above the previous: published grants above the
     # drops, then ESTABLISHED above all.
     ensure_published_reachable(vni)
     keys.add(guard_key(" ".join(established[:4])))
-    ensure_rule("FORWARD", *established, ns=ns, table="filter", head=True)
+    hostns_ns.ensure_rule("FORWARD", *established, ns=ns, table="filter", head=True)
     # Stale rules go only after the current ones are in place.
     _drop_stale_forward(ns, FABRIC_GUARD_TAG, keys, "egress guard")
+    ensure_flat_policy(vni)
+
+
+FLAT_CHAIN = "EVPN-FLAT"
+
+
+def normalize_egress_policy(flat_prefixes, protected_prefixes) -> dict:
+    policy = {}
+    for key, values in (
+        ("flat_prefixes", flat_prefixes),
+        ("protected_prefixes", protected_prefixes),
+    ):
+        prefixes = [ipaddress.IPv4Network(str(value), strict=False) for value in values]
+        policy[key] = sorted({str(prefix) for prefix in prefixes})
+    return policy
+
+
+def egress_policy() -> dict | None:
+    try:
+        with open(base.EGRESS_POLICY_FILE) as stream:
+            value = json.load(stream)
+    except FileNotFoundError:
+        return None
+    return normalize_egress_policy(value["flat_prefixes"], value["protected_prefixes"])
+
+
+def set_egress_policy(flat_prefixes, protected_prefixes) -> None:
+    policy = normalize_egress_policy(flat_prefixes, protected_prefixes)
+    sh.write_if_changed(base.EGRESS_POLICY_FILE, json.dumps(policy, sort_keys=True))
+
+
+def _flat_specs(vni: int) -> list[list[str]] | None:
+    policy = egress_policy()
+    if policy is None:
+        return None
+    addresses = host_addresses()
+    if addresses is None:
+        raise RuntimeError("evpn: cannot read host addresses; flat policy unchanged")
+    specs = [["-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "--ctdir", "REPLY", "-j", "RETURN"]]
+    # Explicit operator publications can expose a service on a protected host.
+    for entry in published_addresses():
+        spec = published_spec(entry, "gw%d" % vni)
+        if spec is not None:
+            specs.append([*spec, "-j", "ACCEPT"])
+    protected = set(policy["protected_prefixes"])
+    protected.update("%s/32" % address for address in addresses)
+    protected.update((transfer_net(), *INTERNAL_SPACE[4:]))
+    protected = {
+        str(prefix)
+        for prefix in ipaddress.collapse_addresses(
+            ipaddress.IPv4Network(prefix) for prefix in protected
+        )
+    }
+    specs.extend(["-d", prefix, "-j", "DROP"] for prefix in sorted(protected))
+    specs.extend(
+        ["-p", proto, "--dport", port, "-j", "DROP"] for proto, port in FABRIC_PORTS
+    )
+    specs.extend(["-d", prefix, "-j", "ACCEPT"] for prefix in policy["flat_prefixes"])
+    specs.extend(["-d", prefix, "-j", "DROP"] for prefix in internal_destinations())
+    specs.append(["-j", "RETURN"])
+    return specs
+
+
+def _flat_rule_key(rule: str) -> tuple:
+    tokens = shlex.split(rule)
+    if tokens[:1] == ["-A"]:
+        tokens = tokens[2:]
+    normalized = []
+    while tokens:
+        token = tokens.pop(0)
+        if token == "-m" and tokens and tokens[0] in ("tcp", "udp"):
+            tokens.pop(0)
+            continue
+        normalized.append(token)
+        if token == "-d":
+            normalized.append(normalized_prefix(tokens.pop(0)))
+        elif token == "--ctstate":
+            normalized.append(",".join(sorted(tokens.pop(0).split(","))))
+    # iptables-save canonicalizes destination before interface, regardless
+    # of their order in the input. Compare these selectors by meaning.
+    selectors = []
+    for option in ("-d", "-i"):
+        if option in normalized:
+            index = normalized.index(option)
+            selectors.extend(normalized[index : index + 2])
+            del normalized[index : index + 2]
+    return tuple(selectors + normalized)
+
+
+def _flat_is_installed(vni: int, specs: list[list[str]], saved: str) -> bool:
+    rules = [
+        line for line in saved.splitlines() if line.startswith("-A %s " % FLAT_CHAIN)
+    ]
+    jump = "-A FORWARD -i gw%d -j %s" % (vni, FLAT_CHAIN)
+    forward = [line for line in saved.splitlines() if line.startswith("-A FORWARD ")]
+    return bool(forward and forward[0] == jump) and (
+        [_flat_rule_key(rule) for rule in rules]
+        == [_flat_rule_key(" ".join(spec)) for spec in specs]
+    )
+
+
+def flat_policy_is_installed(vni: int) -> bool:
+    specs = _flat_specs(vni)
+    return specs is None or _flat_is_installed(
+        vni, specs, hostns_ns.saved_rules(hostns_ns.vni_ns(vni), "filter")
+    )
+
+
+def ensure_flat_policy(vni: int) -> None:
+    """Atomically replace the policy before the conservative egress guard."""
+    specs = _flat_specs(vni)
+    if specs is None:
+        return
+    ns = hostns_ns.vni_ns(vni)
+    saved = hostns_ns.saved_rules(ns, "filter")
+    if _flat_is_installed(vni, specs, saved):
+        return
+    lines = ["*filter", ":%s - [0:0]" % FLAT_CHAIN, "-F %s" % FLAT_CHAIN]
+    lines.extend("-A %s %s" % (FLAT_CHAIN, " ".join(spec)) for spec in specs)
+    # Reattach at the head in the same transaction, including after a guard repair.
+    jump = "-A FORWARD -i gw%d -j %s" % (vni, FLAT_CHAIN)
+    lines.extend(
+        line.replace("-A FORWARD ", "-D FORWARD ", 1)
+        for line in saved.splitlines()
+        if line == jump
+    )
+    lines.extend(["-I FORWARD 1 -i gw%d -j %s" % (vni, FLAT_CHAIN), "COMMIT"])
+    path = os.path.join(base.EGRESS_RECORDS_DIR, str(vni), "guard.rules")
+    sh.write_atomic(path, "\n".join(lines) + "\n")
+    try:
+        sh.ns_run(ns, base.IPTABLES_RESTORE_BIN, "-w", "5", "--noflush", path)
+    finally:
+        sh.remove(path)
 
 
 _UPL_RE = re.compile(r"-[io] upl(\d+)\b")
@@ -474,7 +603,7 @@ def _drop_stale_vxlan_fastpath(keep_ip: str | None) -> None:
             ):
                 continue
             parts = line[len("-A ") :].split()
-            sh.try_run(iptables_cmd("-D", *parts, table=table))
+            sh.try_run(hostns_ns.iptables_cmd("-D", *parts, table=table))
 
 
 def ensure_vxlan_fastpath(source_ip: str) -> None:
@@ -485,7 +614,7 @@ def ensure_vxlan_fastpath(source_ip: str) -> None:
     previous source IP are removed.
     """
     for table, chain, rule in _vxlan_fastpath_rules(source_ip):
-        ensure_rule(chain, *rule, table=table, head=True)
+        hostns_ns.ensure_rule(chain, *rule, table=table, head=True)
     _drop_stale_vxlan_fastpath(keep_ip=source_ip)
 
 

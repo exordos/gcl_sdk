@@ -40,7 +40,6 @@ import subprocess
 
 import pytest
 
-
 ADDRESS = "10.99.0.6"
 MAC_HOME = "52:54:00:99:00:16"
 MAC_STRANGER = "52:54:00:99:00:26"

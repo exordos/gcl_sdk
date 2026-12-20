@@ -30,10 +30,12 @@ view of every guest that already has one. The properties this pins down:
 
 import shutil
 import subprocess
+import time
 import uuid as sys_uuid
 
 import pytest
 
+from gcl_sdk.agents.universal.drivers import evpn_records
 from gcl_sdk.agents.universal.drivers.evpn import base
 from gcl_sdk.agents.universal.drivers.evpn import flows
 
@@ -180,8 +182,10 @@ def test_a_second_guest_on_the_same_vni_does_not_disturb_the_first(fabric):
         assert duration >= before[match], (
             "flow %r was reinstalled while a neighbour joined" % match
         )
-    # both names now resolve, and the first guest never stopped resolving
+    # The existing name must still work immediately. Only the new record
+    # needs a directory cache refresh before its first query.
     assert _resolve() == "10.42.0.31"
+    time.sleep(evpn_records.DEFAULT_CHECK_INTERVAL)
     assert (
         guest_a.exec(
             "dig",

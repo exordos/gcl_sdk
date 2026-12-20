@@ -38,7 +38,6 @@ import uuid as sys_uuid
 
 from gcl_sdk.agents.universal.drivers import evpn
 from gcl_sdk.agents.universal.drivers.evpn import base
-
 from gcl_sdk.tests.integration.sdn import harness as nf_harness
 
 AS_NUMBER = 65001

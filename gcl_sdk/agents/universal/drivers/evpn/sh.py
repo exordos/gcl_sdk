@@ -17,8 +17,8 @@
 """Running commands and writing files on the host (tests replace `run`)."""
 
 import logging
-import subprocess
 import os
+import subprocess
 
 from gcl_sdk.agents.universal.drivers.evpn import base
 

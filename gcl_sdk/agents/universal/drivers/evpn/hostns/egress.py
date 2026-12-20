@@ -30,21 +30,9 @@ from gcl_sdk.agents.universal.drivers import evpn_records
 from gcl_sdk.agents.universal.drivers import exceptions as driver_exc
 from gcl_sdk.agents.universal.drivers.evpn import base
 from gcl_sdk.agents.universal.drivers.evpn import sh
-from gcl_sdk.agents.universal.drivers.evpn.hostns.fip import release_fips
-from gcl_sdk.agents.universal.drivers.evpn.hostns.firewall import (
-    ensure_fabric_guard,
-    ensure_transfer_forwarding,
-)
-from gcl_sdk.agents.universal.drivers.evpn.hostns.ns import (
-    ensure_rule,
-    ensure_vni_ns,
-    iptables_cmd,
-    lookup_local_vlan,
-    nf_port,
-    nf_vlan_key,
-    release_local_vlan,
-    vni_ns,
-)
+from gcl_sdk.agents.universal.drivers.evpn.hostns import fip
+from gcl_sdk.agents.universal.drivers.evpn.hostns import firewall
+from gcl_sdk.agents.universal.drivers.evpn.hostns import ns as hostns_ns
 
 LOG = logging.getLogger(__name__)
 
@@ -296,7 +284,7 @@ def _sync_egress_gateways(vni: int, gateways: dict, mtu: str, imp_rt: list) -> N
     path = egress_conf_path(vni)
     with open(path) as stream:
         conf = json.load(stream)
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     gateway_link = "gw%d" % vni
     desired = ["%s/32" % ip for ip in sorted(gateways)] + ["0.0.0.0/0"]
     old_ips = {
@@ -362,12 +350,12 @@ def ensure_vni_egress(
         return
     demand.applied = None
     gw_ip = sorted(gateways)[0]
-    ns = ensure_vni_ns(vni)
+    ns = hostns_ns.ensure_vni_ns(vni)
     # Above the early return: an existing egress needs the guard and the
     # forwarding re-asserted too (libvirt re-adds its REJECT).
     if vni not in sys.modules[__package__]._GUARDED_VNIS:
-        ensure_fabric_guard(vni)
-        ensure_transfer_forwarding(vni)
+        firewall.ensure_fabric_guard(vni)
+        firewall.ensure_transfer_forwarding(vni)
         sys.modules[__package__]._GUARDED_VNIS.add(vni)
     conf = egress_conf_path(vni)
     if os.path.exists(conf):
@@ -426,8 +414,8 @@ def ensure_vni_egress(
     sh.ns_ip(ns, "link", "set", "lo", "up")
     sh.ns_ip(ns, "route", "replace", "default", "via", tr_root)
     sh.ns_run(ns, "sysctl", "-qw", "net.ipv4.ip_forward=1")
-    ensure_rule("POSTROUTING", "-o", upl_ns, "-j", "MASQUERADE", ns=ns)
-    ensure_rule("POSTROUTING", "-s", tr_cidr, "-j", "MASQUERADE")
+    hostns_ns.ensure_rule("POSTROUTING", "-o", upl_ns, "-j", "MASQUERADE", ns=ns)
+    hostns_ns.ensure_rule("POSTROUTING", "-s", tr_cidr, "-j", "MASQUERADE")
     # Clamp TCP MSS dynamically to the egress route MTU: leaves jumbo paths
     # untouched while preventing PMTUD blackholes toward 1500-MTU uplinks.
     mss_clamp = (
@@ -440,9 +428,9 @@ def ensure_vni_egress(
         "TCPMSS",
         "--clamp-mss-to-pmtu",
     )
-    ensure_rule("FORWARD", *mss_clamp, ns=ns, table="mangle")
-    ensure_rule("FORWARD", "-i", upl, *mss_clamp, table="mangle")
-    ensure_rule("FORWARD", "-o", upl, *mss_clamp, table="mangle")
+    hostns_ns.ensure_rule("FORWARD", *mss_clamp, ns=ns, table="mangle")
+    hostns_ns.ensure_rule("FORWARD", "-i", upl, *mss_clamp, table="mangle")
+    hostns_ns.ensure_rule("FORWARD", "-o", upl, *mss_clamp, table="mangle")
 
     ofport = sh.ofport(gw_br)
     if ofport is None:
@@ -536,13 +524,13 @@ def gc_vni_egress(vni: int) -> None:
     sh.remove(egress_conf_path(vni))
     # Before the links: the kernel drops their routes with them, and those
     # routes are how this VNI's floating addresses are found.
-    release_fips(vni, keep=set())
+    fip.release_fips(vni, keep=set())
     remove_egress_links(vni)
-    sh.try_run(iptables_cmd("-D", "POSTROUTING", "-s", tr_cidr, "-j", "MASQUERADE"))
+    sh.try_run(hostns_ns.iptables_cmd("-D", "POSTROUTING", "-s", tr_cidr, "-j", "MASQUERADE"))
     upl = "upl%d" % vni
     for flag in ("-i", "-o"):
         sh.try_run(
-            iptables_cmd(
+            hostns_ns.iptables_cmd(
                 "-D",
                 "FORWARD",
                 flag,
@@ -562,7 +550,7 @@ def gc_vni_egress(vni: int) -> None:
 
 def remove_egress_links(vni: int) -> None:
     """The veth pairs and the bridge port of a VNI's egress, if any exist."""
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     for cmd in (
         [
             base.OVSVSCTL_BIN,
@@ -588,16 +576,16 @@ def gc_vni(vni: int) -> None:
     if sys.modules[__package__]._EGRESS_DEMANDS is not None:
         sys.modules[__package__]._EGRESS_DEMANDS.pop(vni, None)
     sh.try_run(
-        [base.OVSVSCTL_BIN, "--if-exists", "del-port", base.BR_INT, nf_port(vni)]
+        [base.OVSVSCTL_BIN, "--if-exists", "del-port", base.BR_INT, hostns_ns.nf_port(vni)]
     )
     # Or the VLAN map leaks an entry per VNI ever served.
-    release_local_vlan(nf_vlan_key(vni))
-    sh.try_run([base.IP_BIN, "netns", "del", vni_ns(vni)])
+    hostns_ns.release_local_vlan(hostns_ns.nf_vlan_key(vni))
+    sh.try_run([base.IP_BIN, "netns", "del", hostns_ns.vni_ns(vni)])
 
 
 def gc_guest(port_uuid: object) -> None:
     """Tear down a guest's patch pair and VLAN (best-effort); see `gc_vni`."""
-    vlan = lookup_local_vlan(port_uuid)
+    vlan = hostns_ns.lookup_local_vlan(port_uuid)
     if vlan is None:
         return
     for cmd in (
@@ -606,4 +594,4 @@ def gc_guest(port_uuid: object) -> None:
     ):
         if sh.try_run(cmd) is None:
             return
-    release_local_vlan(port_uuid)
+    hostns_ns.release_local_vlan(port_uuid)

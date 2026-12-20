@@ -30,7 +30,7 @@ import uuid as sys_uuid
 
 import pytest
 
-from gcl_sdk.tests.integration.sdn.harness import METADATA_IP
+from gcl_sdk.tests.integration.sdn import harness
 
 GW = "10.42.0.254"
 GW_MAC = "12:34:56:78:90:ab"  # any resolvable MAC; the punt matches on port
@@ -221,7 +221,7 @@ def test_the_platform_resolves_to_the_hypervisor(fabric):
     fabric.start_nf()
     guest = _dns_guest(fabric, "d7", 17, "10.42.0.7", mac)
 
-    assert _dig(guest, "core.local.genesis-core.tech") == METADATA_IP
+    assert _dig(guest, "core.local.genesis-core.tech") == harness.METADATA_IP
     # ... and a name it was not told about is not the platform's to answer:
     # with no forwarder configured here, the query simply goes unanswered
     # rather than being given the hypervisor's address.

@@ -1,19 +1,19 @@
 # Copyright 2026 Genesis Corporation. Licensed under the Apache License, Version 2.0.
 """A fail-static test needs a new trusted sync, not historical log entries."""
 
-from types import SimpleNamespace
+import types
 from unittest import mock
 
 import pytest
 
 from gcl_sdk.tests.integration.sdn import harness
-from gcl_sdk.tests.integration.sdn_fabric.two_host import TwoHostFabric
+from gcl_sdk.tests.integration.sdn_fabric import two_host
 
 
 def _fabric(tmp_path):
-    fabric = object.__new__(TwoHostFabric)
+    fabric = object.__new__(two_host.TwoHostFabric)
     fabric._workdir = str(tmp_path)
-    fabric.hosts = [SimpleNamespace(name=name) for name in ("h0", "h1")]
+    fabric.hosts = [types.SimpleNamespace(name=name) for name in ("h0", "h1")]
     fabric._forwarding_failure = lambda *args: "diagnostic"
     logs = [tmp_path / ("connector-%s.log" % host.name) for host in fabric.hosts]
     for log in logs:
