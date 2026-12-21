@@ -33,6 +33,7 @@ from gcl_sdk.agents.universal.clients.orch import http as orch_http
 from gcl_sdk.agents.universal.drivers import core as ua_core_drivers
 from gcl_sdk.agents.universal.drivers import direct
 from gcl_sdk.agents.universal.services import agent
+from gcl_sdk.clients.http import base as http_base
 from gcl_sdk.common import config
 from gcl_sdk.common import log as infra_log
 
@@ -204,7 +205,12 @@ def main():
         else:
             encryptor = None
 
-        http_client = bazooka.Client(default_timeout=20)
+        http_client = bazooka.Client(
+            default_timeout=20,
+            auth=http_base.NodeIdentityAuth(ua_utils.node_uuid())
+            if encryptor is None
+            else None,
+        )
         orch_client = orch_http.HttpOrchClient(
             orch_endpoint=CONF[DOMAIN].orch_endpoint,
             status_endpoint=CONF[DOMAIN].status_endpoint,
