@@ -25,13 +25,7 @@ from gcl_sdk.agents.universal.drivers import evpn_records
 from gcl_sdk.agents.universal.drivers.evpn import base
 from gcl_sdk.agents.universal.drivers.evpn import flows
 from gcl_sdk.agents.universal.drivers.evpn import sh
-from gcl_sdk.agents.universal.drivers.evpn.hostns.ns import (
-    ensure_rule,
-    iptables_cmd,
-    netns_names,
-    saved_rules,
-    vni_ns,
-)
+from gcl_sdk.agents.universal.drivers.evpn.hostns import ns as hostns_ns
 
 LOG = logging.getLogger(__name__)
 
@@ -138,7 +132,7 @@ def ensure_published_reachable(vni: int) -> None:
 
     Installed above the guard's drops; stale grants removed after install.
     """
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     gw = "gw%d" % vni
     keys = set()
     for entry in published_addresses():
@@ -146,7 +140,7 @@ def ensure_published_reachable(vni: int) -> None:
         if spec is None:
             continue
         keys.add(guard_key(" ".join(spec)))
-        ensure_rule(
+        hostns_ns.ensure_rule(
             "FORWARD",
             *spec,
             "-m",
@@ -166,7 +160,7 @@ def _tagged_forward(ns: str, tag: str) -> list:
     """The namespace's FORWARD rules carrying ``tag``, as iptables-save says."""
     return [
         line
-        for line in saved_rules(ns, "filter").splitlines()
+        for line in hostns_ns.saved_rules(ns, "filter").splitlines()
         if tag in line and line.startswith("-A FORWARD ")
     ]
 
@@ -177,14 +171,14 @@ def _drop_stale_forward(ns: str, tag: str, keys: set, what: str) -> None:
         if guard_key(line) in keys:
             continue
         rule = line[len("-A FORWARD ") :].split()
-        cmd = iptables_cmd("-D", "FORWARD", *rule, ns=ns, table="filter")
+        cmd = hostns_ns.iptables_cmd("-D", "FORWARD", *rule, ns=ns, table="filter")
         if sh.try_run(cmd) is None:
             LOG.warning("evpn: could not drop a stale %s: %s", what, line)
 
 
 def vnis_on_host() -> list:
     """The VNIs this host currently holds a namespace for."""
-    found = map(evpn_records.ns_vni, netns_names())
+    found = map(evpn_records.ns_vni, hostns_ns.netns_names())
     return sorted(vni for vni in found if vni is not None)
 
 
@@ -198,7 +192,7 @@ def published_is_installed(vni: int) -> bool:
     wanted = {guard_key(" ".join(spec)) for spec in specs if spec is not None}
     if not wanted:
         return True
-    have = {guard_key(line) for line in _tagged_forward(vni_ns(vni), PUBLISHED_TAG)}
+    have = {guard_key(line) for line in _tagged_forward(hostns_ns.vni_ns(vni), PUBLISHED_TAG)}
     return wanted <= have
 
 
@@ -344,7 +338,7 @@ def ensure_transfer_forwarding(vni: int) -> None:
     """
     upl = "upl%d" % vni
     for spec in (["-i", upl], ["-o", upl]):
-        ensure_rule(
+        hostns_ns.ensure_rule(
             "FORWARD",
             *spec,
             "-m",
@@ -367,7 +361,7 @@ def ensure_fabric_guard(vni: int) -> None:
     the guests' leg, with ESTABLISHED accepted above them: FIP ingress and
     its replies cross this chain too. Install before remove.
     """
-    ns = vni_ns(vni)
+    ns = hostns_ns.vni_ns(vni)
     gw = "gw%d" % vni
     wanted, keys = [], set()
     established = [
@@ -389,12 +383,12 @@ def ensure_fabric_guard(vni: int) -> None:
     for spec in wanted:
         keys.add(guard_key(" ".join(spec)))
         rule = spec + ["-m", "comment", "--comment", FABRIC_GUARD_TAG, "-j", "DROP"]
-        ensure_rule("FORWARD", *rule, ns=ns, table="filter", head=True)
+        hostns_ns.ensure_rule("FORWARD", *rule, ns=ns, table="filter", head=True)
     # Each head-insert lands above the previous: published grants above the
     # drops, then ESTABLISHED above all.
     ensure_published_reachable(vni)
     keys.add(guard_key(" ".join(established[:4])))
-    ensure_rule("FORWARD", *established, ns=ns, table="filter", head=True)
+    hostns_ns.ensure_rule("FORWARD", *established, ns=ns, table="filter", head=True)
     # Stale rules go only after the current ones are in place.
     _drop_stale_forward(ns, FABRIC_GUARD_TAG, keys, "egress guard")
 
@@ -474,7 +468,7 @@ def _drop_stale_vxlan_fastpath(keep_ip: str | None) -> None:
             ):
                 continue
             parts = line[len("-A ") :].split()
-            sh.try_run(iptables_cmd("-D", *parts, table=table))
+            sh.try_run(hostns_ns.iptables_cmd("-D", *parts, table=table))
 
 
 def ensure_vxlan_fastpath(source_ip: str) -> None:
@@ -485,7 +479,7 @@ def ensure_vxlan_fastpath(source_ip: str) -> None:
     previous source IP are removed.
     """
     for table, chain, rule in _vxlan_fastpath_rules(source_ip):
-        ensure_rule(chain, *rule, table=table, head=True)
+        hostns_ns.ensure_rule(chain, *rule, table=table, head=True)
     _drop_stale_vxlan_fastpath(keep_ip=source_ip)
 
 

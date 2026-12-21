@@ -40,8 +40,8 @@ which is where the connector's own flows already are. Guests on one host
 never cross the tunnel at all: their mark rides `pkt_mark` the whole way.
 """
 
-import socket
 import select
+import socket
 import subprocess
 import time
 

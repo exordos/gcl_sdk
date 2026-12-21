@@ -16,18 +16,17 @@
 
 """Automatic VTEP source admission on the real EVPN fabric."""
 
+import pathlib
 import re
 import struct
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from gcl_sdk.agents.universal.drivers import evpn_nf
 from gcl_sdk.tests.integration.sdn import harness as nf_harness
+from gcl_sdk.tests.integration.sdn_fabric import test_two_host
 from gcl_sdk.tests.integration.sdn_fabric import two_host
-from gcl_sdk.tests.integration.sdn_fabric.test_two_host import _dhcp
-from gcl_sdk.tests.integration.sdn_fabric.test_two_host import _reachable
 
 VNI = 17000
 PAYLOAD = b"vxlan-source-check"
@@ -113,15 +112,15 @@ def test_unknown_source_stays_blocked_across_rr_loss_and_restart(
 ):
     fab = two_host_fabric
     ha, hb = fab.hosts
-    ga = fab.add_guest(ha, "sa", "10.170.0.5", VNI, _dhcp())
-    gb = fab.add_guest(hb, "sb", "10.170.0.6", VNI, _dhcp())
+    ga = fab.add_guest(ha, "sa", "10.170.0.5", VNI, test_two_host._dhcp())
+    gb = fab.add_guest(hb, "sb", "10.170.0.6", VNI, test_two_host._dhcp())
     fab.wait_rr_peers(2)
     fab.wait_host_rib(ha, [gb["ip"]])
     fab.wait_host_rib(hb, [ga["ip"]])
     _wait_sources(fab, ha, {hb.underlay_ip})
     _wait_sources(fab, hb, {ha.underlay_ip})
-    assert _reachable(fab, ga, gb["ip"])
-    assert _reachable(fab, gb, ga["ip"])
+    assert test_two_host._reachable(fab, ga, gb["ip"])
+    assert test_two_host._reachable(fab, gb, ga["ip"])
     assert _probe(fab, ga, hb.ns)
     assert not _probe(fab, ga, fab._rr_ns)
     assert not _probe(fab, ga, hb.ns, vni=VNI + 1)
@@ -136,7 +135,7 @@ def test_unknown_source_stays_blocked_across_rr_loss_and_restart(
         proc.kill()
         proc.wait(timeout=10)
         if legacy_snapshot:
-            path = Path(host.run) / "evpn_tmp_flow_file"
+            path = pathlib.Path(host.run) / "evpn_tmp_flow_file"
             flows = path.read_text().splitlines()
             sources = [
                 re.search(r"tun_src=([0-9.]+)", flow).group(1)
@@ -180,8 +179,8 @@ def test_unknown_source_stays_blocked_across_rr_loss_and_restart(
         )
         assert "tun_src=" not in fab.flows(host)
         restarted.append(fab._daemons.spawn(name + "-restarted", proc.args))
-    assert _reachable(fab, ga, gb["ip"])
-    assert _reachable(fab, gb, ga["ip"])
+    assert test_two_host._reachable(fab, ga, gb["ip"])
+    assert test_two_host._reachable(fab, gb, ga["ip"])
     _wait_sources(fab, ha, {hb.underlay_ip})
     _wait_sources(fab, hb, {ha.underlay_ip})
     assert all(proc.poll() is None for proc in restarted)
@@ -192,14 +191,14 @@ def test_unknown_source_stays_blocked_across_rr_loss_and_restart(
 def test_connector_default_preserves_unrestricted_sources(two_host_fabric):
     fab = two_host_fabric
     ha, hb = fab.hosts
-    ga = fab.add_guest(ha, "da", "10.170.0.5", VNI, _dhcp())
-    gb = fab.add_guest(hb, "db", "10.170.0.6", VNI, _dhcp())
+    ga = fab.add_guest(ha, "da", "10.170.0.5", VNI, test_two_host._dhcp())
+    gb = fab.add_guest(hb, "db", "10.170.0.6", VNI, test_two_host._dhcp())
     fab.wait_rr_peers(2)
     fab.wait_host_rib(ha, [gb["ip"]])
     _wait_sources(fab, ha, {hb.underlay_ip})
     restarted = []
     for host in fab.hosts:
-        path = Path(host.connector_conf)
+        path = pathlib.Path(host.connector_conf)
         conf = path.read_text()
         option = "restrict_tunnel_sources = True\n"
         assert option in conf
@@ -211,7 +210,7 @@ def test_connector_default_preserves_unrestricted_sources(two_host_fabric):
         restarted.append(fab._daemons.spawn(name + "-default", proc.args))
     for host in fab.hosts:
         nf_harness.wait_until(
-            lambda: fab.flows(host),
+            lambda host=host: fab.flows(host),
             lambda dump: any(
                 "table=0," in line
                 and "in_port=65278" in line
@@ -221,8 +220,8 @@ def test_connector_default_preserves_unrestricted_sources(two_host_fabric):
             60,
             lambda dump: "default connector still restricts sources: %s" % dump,
         )
-    assert _reachable(fab, ga, gb["ip"])
-    assert _reachable(fab, gb, ga["ip"])
+    assert test_two_host._reachable(fab, ga, gb["ip"])
+    assert test_two_host._reachable(fab, gb, ga["ip"])
     assert _probe(fab, ga, fab._rr_ns)
     assert all(proc.poll() is None for proc in restarted)
 
@@ -230,35 +229,35 @@ def test_connector_default_preserves_unrestricted_sources(two_host_fabric):
 def test_vtep_sources_follow_host_addition_and_last_route_withdrawal(two_host_fabric):
     fab = two_host_fabric
     ha, hb = fab.hosts
-    ga = fab.add_guest(ha, "la", "10.170.0.5", VNI, _dhcp())
-    gb = fab.add_guest(hb, "lb", "10.170.0.6", VNI, _dhcp())
+    ga = fab.add_guest(ha, "la", "10.170.0.5", VNI, test_two_host._dhcp())
+    gb = fab.add_guest(hb, "lb", "10.170.0.6", VNI, test_two_host._dhcp())
     fab.wait_rr_peers(2)
     fab.wait_host_rib(ha, [gb["ip"]])
     _wait_sources(fab, ha, {hb.underlay_ip})
 
     hc = fab.add_host()
-    gc = fab.add_guest(hc, "lc", "10.170.0.7", VNI, _dhcp())
+    gc = fab.add_guest(hc, "lc", "10.170.0.7", VNI, test_two_host._dhcp())
     fab.wait_rr_peers(3)
     fab.wait_host_rib(ha, [gc["ip"]])
     _wait_sources(fab, ha, {hb.underlay_ip, hc.underlay_ip})
-    assert _reachable(fab, ga, gc["ip"])
-    assert _reachable(fab, gc, ga["ip"])
+    assert test_two_host._reachable(fab, ga, gc["ip"])
+    assert test_two_host._reachable(fab, gc, ga["ip"])
     assert _probe(fab, ga, hc.ns)
 
     fab.delete_guest(gc)
     fab.wait_host_rib_without(ha, [gc["ip"]])
     _wait_sources(fab, ha, {hb.underlay_ip})
     assert not _probe(fab, ga, hc.ns)
-    assert _reachable(fab, ga, gb["ip"])
+    assert test_two_host._reachable(fab, ga, gb["ip"])
 
 
 def test_ecmp_keeps_both_vtep_sources_and_withdraws_one(two_host_fabric):
     fab = two_host_fabric
     ha, hb = fab.hosts
-    ga = fab.add_guest(ha, "ea", "10.170.0.5", VNI, _dhcp())
-    gb = fab.add_guest(hb, "eb", "10.170.0.6", VNI, _dhcp())
+    ga = fab.add_guest(ha, "ea", "10.170.0.5", VNI, test_two_host._dhcp())
+    gb = fab.add_guest(hb, "eb", "10.170.0.6", VNI, test_two_host._dhcp())
     hc = fab.add_host()
-    gc = fab.add_guest(hc, "ec", gb["ip"], VNI + 1, _dhcp())
+    gc = fab.add_guest(hc, "ec", gb["ip"], VNI + 1, test_two_host._dhcp())
     rt_a, rt_b, rt_c = [
         ["%d:%d" % (two_host.AS_NUMBER, VNI + offset)] for offset in range(3)
     ]
@@ -353,4 +352,4 @@ def test_ecmp_keeps_both_vtep_sources_and_withdraws_one(two_host_fabric):
         60,
         lambda dump: "withdrawn ECMP branch remains: %s" % dump,
     )
-    assert _reachable(fab, ga, gb["ip"])
+    assert test_two_host._reachable(fab, ga, gb["ip"])

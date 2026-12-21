@@ -16,7 +16,7 @@
 
 import uuid
 
-from cryptography.exceptions import InvalidTag
+from cryptography import exceptions
 import pytest
 
 from gcl_sdk.agents.universal.api import boot_identity
@@ -37,10 +37,10 @@ def test_boot_cipher_binds_host_request_and_direction(response):
         (host, request, not response, sealed),
         (host, request, response, sealed[:-1] + bytes([sealed[-1] ^ 1])),
     ]:
-        with pytest.raises(InvalidTag):
+        with pytest.raises(exceptions.InvalidTag):
             boot_identity.decrypt(
                 key, bad_host, bad_request, ciphertext, response=direction
             )
-    with pytest.raises(InvalidTag):
+    with pytest.raises(exceptions.InvalidTag):
         # An ordinary agent ciphertext cannot cross the protocol boundary.
         crypto.decrypt_chacha20_poly1305(key, sealed[:12], sealed[12:])

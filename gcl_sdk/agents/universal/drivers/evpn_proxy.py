@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from cryptography.exceptions import InvalidTag
+from cryptography import exceptions
 
 from gcl_sdk.agents.universal.api import boot_identity
 from gcl_sdk.agents.universal.drivers import evpn_records
@@ -397,7 +397,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             body = base64.b64decode(value["body"], validate=True)
             headers = value["headers"]
             self._relay(value["status"], headers.get("Content-Type", ""), body, headers)
-        except (OSError, ValueError, KeyError, TypeError, InvalidTag):
+        except (OSError, ValueError, KeyError, TypeError, exceptions.InvalidTag):
             self.send_error(502)
 
     _REWRITABLE = ("text/", "application/json", "application/octet-stream")

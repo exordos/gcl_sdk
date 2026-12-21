@@ -37,8 +37,8 @@ import os
 import socket
 import socketserver
 import struct
-import threading
 import sys
+import threading
 import time
 
 from gcl_sdk.agents.universal.drivers import evpn_proxy
@@ -795,7 +795,7 @@ def supervise(records_dir):
         for vni in set(workers) - want:
             _th, stop = workers.pop(vni)
             stop.set()
-        for vni, (th, stop) in list(workers.items()):
+        for vni, (th, _stop) in list(workers.items()):
             if not th.is_alive():
                 workers.pop(vni)  # restarted on the next round
         time.sleep(RESCAN_SECONDS)

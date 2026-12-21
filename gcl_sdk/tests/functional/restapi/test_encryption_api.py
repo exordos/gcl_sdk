@@ -20,9 +20,9 @@ import datetime
 from urllib import parse as urllib_parse
 import uuid as sys_uuid
 
+from bazooka import exceptions as bazooka_exc
 import pytest
 import requests
-from bazooka import exceptions as bazooka_exc
 from restalchemy.api import applications
 from restalchemy.api import controllers
 from restalchemy.api import middlewares

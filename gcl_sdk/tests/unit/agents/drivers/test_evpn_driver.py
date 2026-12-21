@@ -14,12 +14,13 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-import json
 import contextlib
+import ipaddress
+import json
 import os
-from pathlib import Path
-import subprocess
+import pathlib
 import stat
+import subprocess
 from unittest import mock
 import uuid as sys_uuid
 
@@ -85,7 +86,7 @@ def _agent_cycle():
 
 def test_revoked_rules_build_membership_set_once(dirs):
     previous = [{"proto": "tcp", "port": port} for port in range(80, 84)]
-    Path(base.SG_RULES_PATH).write_text(
+    pathlib.Path(base.SG_RULES_PATH).write_text(
         json.dumps({"guest": evpn_flows._canonical_rules(previous)})
     )
     with (
@@ -133,7 +134,7 @@ def test_nf_port_cache_retries_failed_setup_and_discards_collected_vni(dirs):
 
 
 def test_failed_responder_apply_invalidates_healthy_restore_cache(dirs):
-    Path(base.NF_UNIT_PATH).write_text("unit")
+    pathlib.Path(base.NF_UNIT_PATH).write_text("unit")
     with (
         mock.patch.object(nf, "render_nf_unit", return_value="unit"),
         mock.patch.object(sh, "write_if_changed", return_value=True),
@@ -151,7 +152,7 @@ def test_failed_responder_apply_invalidates_healthy_restore_cache(dirs):
 
 
 def test_responder_restore_shares_unit_reads_and_refreshes_after_repair(dirs):
-    Path(base.NF_UNIT_PATH).write_text("unit")
+    pathlib.Path(base.NF_UNIT_PATH).write_text("unit")
     with (
         mock.patch.object(nf, "render_nf_unit", return_value="unit") as render,
         mock.patch.object(sh, "run"),
@@ -341,7 +342,7 @@ def dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(base, "GOBGP_UNIT_PATH", str(tmp_path / "gobgpd.service"))
     monkeypatch.setattr(fabric, "_GOBGP_UNIT_PENDING", False)
     monkeypatch.setattr(fabric, "gobgp_api_ready", lambda: True)
-    Path(base.GOBGP_UNIT_PATH).write_text(fabric.render_gobgp_unit())
+    pathlib.Path(base.GOBGP_UNIT_PATH).write_text(fabric.render_gobgp_unit())
     monkeypatch.setattr(base, "VLAN_MAP_PATH", str(tmp_path / "vlan_map.json"))
     monkeypatch.setattr(base, "FLOW_BUNDLE_FILE", str(tmp_path / "flow_bundle.tmp"))
     monkeypatch.setattr(base, "PUBLISHED_FILE", str(tmp_path / "published.json"))
@@ -952,10 +953,10 @@ def test_legacy_gobgp_unit_and_connector_channel_are_reconciled(dirs):
         sh, "run", side_effect=lambda c: runs.append(c) or _host_run(c)
     ):
         host.dump_to_dp()
-        Path(base.GOBGP_UNIT_PATH).write_text(
+        pathlib.Path(base.GOBGP_UNIT_PATH).write_text(
             "[Service]\nExecStart=gobgpd --api-hosts :50051\n"
         )
-        Path(base.CONNECTOR_CONF_FILE).write_text(
+        pathlib.Path(base.CONNECTOR_CONF_FILE).write_text(
             host._render_connector_conf("10.77.0.11").replace(
                 base.GOBGP_API, "localhost:50051"
             )
@@ -964,8 +965,8 @@ def test_legacy_gobgp_unit_and_connector_channel_are_reconciled(dirs):
             host.restore_from_dp()
         runs.clear()
         host.update_on_dp()
-        assert Path(base.GOBGP_UNIT_PATH).read_text() == fabric.render_gobgp_unit()
-        assert Path(
+        assert pathlib.Path(base.GOBGP_UNIT_PATH).read_text() == fabric.render_gobgp_unit()
+        assert pathlib.Path(
             base.CONNECTOR_CONF_FILE
         ).read_text() == host._render_connector_conf("10.77.0.11")
         assert len(_gobgp_restarts(runs)) == len(_connector_restarts(runs)) == 1
@@ -983,7 +984,7 @@ def test_legacy_gobgp_unit_and_connector_channel_are_reconciled(dirs):
 @pytest.mark.parametrize("failed_action", ["daemon-reload", "restart"])
 def test_gobgp_unit_upgrade_retries_a_failed_service_update(dirs, failed_action):
     host = _host()
-    Path(base.GOBGP_UNIT_PATH).unlink()
+    pathlib.Path(base.GOBGP_UNIT_PATH).unlink()
     failed = False
     calls = []
 
@@ -1485,7 +1486,7 @@ def test_port_with_gateway_installs_vni_egress(dirs, default_route):
         port.dump_to_dp()
 
     assert any("DNAT" in c and "203.0.113.7" in c for c in calls)
-    record = json.loads(Path(port._nf_record_path).read_text())
+    record = json.loads(pathlib.Path(port._nf_record_path).read_text())
     assert record["default_route"] is default_route
     ns = hostns.vni_ns(port.vni)
     assert any(c[:3] == ["ip", "netns", "add"] and ns in c for c in calls)
@@ -2113,7 +2114,7 @@ def test_port_checks_share_vlan_and_fip_reads_within_a_cycle(dirs):
     agent = object.__new__(evpn.EvpnAgentCapabilityDriver)
     agent._storage = mock.Mock()
     vlan_map = {str(port.uuid): index + 1 for index, port in enumerate(ports)}
-    Path(base.VLAN_MAP_PATH).write_text(json.dumps(vlan_map))
+    pathlib.Path(base.VLAN_MAP_PATH).write_text(json.dumps(vlan_map))
     rules = "\n".join(
         "-A PREROUTING --comment %s -j DNAT" % hostns.fip_tag(port.uuid)
         for port in ports
@@ -3306,7 +3307,6 @@ def test_the_guard_is_a_set_of_destinations_not_of_services(dirs):
     check is that every private destination is refused whether or not the
     host has ever heard of it, and that a public one is not.
     """
-    import ipaddress
     import re
 
     calls = []
@@ -3578,7 +3578,7 @@ def test_two_subnets_keep_both_gateways_and_shared_nat(dirs):
         calls.clear()
         second.dump_to_dp()
         first.dump_to_dp()
-    conf = json.loads(Path(hostns.egress_conf_path(first.vni)).read_text())
+    conf = json.loads(pathlib.Path(hostns.egress_conf_path(first.vni)).read_text())
     assert conf["routes"] == ["10.42.0.1/32", "10.43.0.1/32", "0.0.0.0/0"]
     assert not any("link" in c and "del" in c for c in calls)
     assert not any("-D" in c and "MASQUERADE" in c for c in calls)
@@ -3617,7 +3617,7 @@ def test_deleting_last_port_of_subnet_removes_only_its_gateway(dirs):
 
     with mock.patch.object(sh, "run", side_effect=run):
         second.delete_from_dp()
-    conf = json.loads(Path(hostns.egress_conf_path(first.vni)).read_text())
+    conf = json.loads(pathlib.Path(hostns.egress_conf_path(first.vni)).read_text())
     assert conf["routes"] == ["10.42.0.1/32", "0.0.0.0/0"]
     assert any("10.43.0.1/24" in c and "del" in c for c in calls)
     assert not any("link" in c and "del" in c and "gw10001" in c for c in calls)
@@ -3731,7 +3731,7 @@ def test_egress_cycle_tracks_gateway_and_mtu_changes_and_deletion(dirs, monkeypa
             {"10.43.0.1": "10.43.0.1/24"},
             "1400",
         )
-        conf = json.loads(Path(hostns.egress_conf_path(10001)).read_text())
+        conf = json.loads(pathlib.Path(hostns.egress_conf_path(10001)).read_text())
         assert conf["routes"] == ["10.43.0.1/32", "0.0.0.0/0"]
         assert any("del" in call and "10.42.0.1/24" in call for call in calls)
         hostns.forget_egress_port(10001, "second")
@@ -3783,7 +3783,7 @@ def test_egress_prefix_choice_keeps_file_order_during_cidr_change(dirs, monkeypa
 def test_unreadable_gateway_declaration_does_not_destroy_egress(dirs):
     sh.write_atomic(hostns.egress_port_path(10001, "peer"), "broken")
     with mock.patch.object(hostns, "gc_vni_egress") as collect:
-        with pytest.raises(ValueError):
+        with pytest.raises(json.JSONDecodeError):
             hostns.ensure_vni_egress(10001, EGRESS_DHCP, ["65001:10001"])
         collect.assert_not_called()
 

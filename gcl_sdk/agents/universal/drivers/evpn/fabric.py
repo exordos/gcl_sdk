@@ -24,8 +24,8 @@ import json
 import logging
 import os
 import re
-import subprocess
 import stat
+import subprocess
 
 from gcl_sdk.agents.universal.drivers import exceptions as driver_exc
 from gcl_sdk.agents.universal.drivers import meta

@@ -18,10 +18,9 @@ from unittest import mock
 import uuid as sys_uuid
 
 import pytest
-from restalchemy.storage import exceptions as storage_exc
-
 from restalchemy.api import constants as ra_c
 from restalchemy.api import contexts
+from restalchemy.storage import exceptions as storage_exc
 from webob import request
 
 from gcl_sdk.agents.universal import constants as c
