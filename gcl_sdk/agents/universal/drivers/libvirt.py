@@ -18,6 +18,7 @@ import enum
 import functools
 import logging
 import operator
+import os
 import time
 import typing as tp
 import uuid as sys_uuid
@@ -81,6 +82,11 @@ META_CPU_TAG = "genesis:vcpu"
 META_MEM_TAG = "genesis:mem"
 META_IMG_TAG = "genesis:image"
 GENESIS_NS = "https://github.com/infraguys"
+
+# Where an overlay port waits until the evpn agent gives it its own VLAN:
+# untagged, an OVS port is a trunk of every VLAN on br-int. Outside the
+# agent's range (1-4094), so no guest or function port is ever on it.
+OVS_PARKING_VLAN = 4095
 
 LOG = logging.getLogger(__name__)
 
@@ -507,14 +513,16 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         iface_type: NetworkType = "network",
         source: tp.Optional[str] = None,
         model: str = "virtio",
-        mtu: int = 1450,
+        mtu: tp.Optional[int] = 1450,
         mac: tp.Optional[str] = None,
         rom: tp.Optional[str] = None,
+        interface_id: tp.Optional[str] = None,
     ) -> str:
         interface = ET.Element("interface", type=iface_type)
 
         ET.SubElement(interface, "model", type=model)
-        ET.SubElement(interface, "mtu", size=str(mtu))
+        if mtu is not None:
+            ET.SubElement(interface, "mtu", size=str(mtu))
 
         if rom is not None:
             ET.SubElement(interface, "rom", bar="on", file=rom)
@@ -533,6 +541,17 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         else:
             raise ValueError(f"Unsupported interface type: {iface_type}")
 
+        # libvirt stamps external_ids:iface-id, which the evpn agent
+        # resolves the guest port by.
+        if interface_id is not None:
+            vport = ET.SubElement(interface, "virtualport", type="openvswitch")
+            ET.SubElement(vport, "parameters", interfaceid=interface_id)
+            vlan = ET.SubElement(interface, "vlan")
+            ET.SubElement(vlan, "tag", id=str(OVS_PARKING_VLAN))
+
+        # No nwfilter here: libvirt refuses a filterref next to an
+        # openvswitch virtualport, so port_security is enforced by flows.
+
         return ET.tostring(interface, encoding="unicode")
 
     @classmethod
@@ -542,9 +561,10 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         iface_type: NetworkType = "network",
         source: tp.Optional[str] = None,
         model: str = "virtio",
-        mtu: int = 1450,
+        mtu: tp.Optional[int] = 1450,
         mac: tp.Optional[str] = None,
         rom: tp.Optional[str] = None,
+        interface_id: tp.Optional[str] = None,
     ) -> None:
         interface_xml = cls.interface_xml(
             iface_type=iface_type,
@@ -553,6 +573,7 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
             mtu=mtu,
             mac=mac,
             rom=rom,
+            interface_id=interface_id,
         )
         device_element = domain.getElementsByTagName("devices")[0]
         device_element.appendChild(minidom.parseString(interface_xml).firstChild)
@@ -604,9 +625,10 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
         iface_type: NetworkType = "network",
         source: tp.Optional[str] = None,
         model: str = "virtio",
-        mtu: int = 1450,
+        mtu: tp.Optional[int] = 1450,
         mac: tp.Optional[str] = None,
         rom: tp.Optional[str] = None,
+        interface_id: tp.Optional[str] = None,
     ) -> None:
         return self.domain_add_interface(
             self._domain,
@@ -616,7 +638,15 @@ class XMLLibvirtInstance(XMLLibvirtMixin):
             rom=rom,
             mtu=mtu,
             mac=mac,
+            interface_id=interface_id,
         )
+
+
+OVS_BRIDGE = "br-int"
+
+# An overlay guest has no TFTP to chain from, only HTTP metadata, which the
+# stock ROM cannot fetch; `hypervisors init` downloads this one.
+OVERLAY_IPXE_ROM = "/usr/share/qemu/1af41041.rom"
 
 
 class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
@@ -633,6 +663,40 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         # Check if connection string is valid and we can connect
         _ = self._client
         super().__init__(dry_run=dry_run)
+
+    def _iface_args(
+        self, port: pool_base.Port, fallback_source: str | None = None
+    ) -> dict:
+        """Interface parameters for a port.
+
+        On an ovs pool an overlay port goes to br-int with its uuid as
+        iface-id; boot/flat ports keep the classic path, where a virtualport
+        would break them.
+        """
+        if port.overlay:
+            if not self._spec.ovs:
+                raise ValueError("Overlay interfaces require an OVS pool")
+            return {
+                "iface_type": "bridge",
+                "source": OVS_BRIDGE,
+                "rom": (
+                    OVERLAY_IPXE_ROM
+                    if os.path.exists(OVERLAY_IPXE_ROM)
+                    else self._spec.iface_rom_file
+                ),
+                # Omit <mtu> on overlay ports so QEMU does not advertise
+                # VIRTIO_NET_F_MTU=1500 (which caps guest max_mtu and blocks
+                # jumbo DHCP option 26); the EVPN agent raises the host tap.
+                "mtu": None,
+                "interface_id": str(port.uuid),
+            }
+        return {
+            "iface_type": self._spec.network_type,
+            "source": port.source or fallback_source,
+            "rom": self._spec.iface_rom_file,
+            "mtu": self._spec.iface_mtu,
+            "interface_id": None,
+        }
 
     @property
     def _client(self):
@@ -705,27 +769,7 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
 
         machine_uuid = sys_uuid.UUID(domain.UUIDString())
 
-        # Extract network interfaces as ports
-        ports = []
-        for iface in element.findall(".//devices/interface"):
-            mac_el = iface.find("mac")
-            source_el = iface.find("source")
-            mac = mac_el.get("address")
-            source = source_el.get(self._spec.network_type)
-
-            if not mac or not source:
-                raise ValueError(f"Interface {iface} has no mac or source")
-
-            ports.append(
-                pool_base.Port(
-                    uuid=sys_uuid.UUID("00000000-0000-0000-0000-000000000000"),
-                    machine=machine_uuid,
-                    mac=mac,
-                    project_id=pool_base.SYSTEM_PROJECT_ID,
-                    source=source,
-                    status=pool_base.PortStatus.ACTIVE.value,
-                )
-            )
+        ports = self._interfaces(element, machine_uuid)
 
         machine = pool_base.Machine(
             uuid=machine_uuid,
@@ -787,28 +831,32 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         domain = self._client.lookupByUUIDString(str(machine.uuid))
         element = ET.fromstring(domain.XMLDesc())
 
-        # Extract network interfaces as ports
+        return self._interfaces(element, machine.uuid)
+
+    def _interfaces(
+        self, element: ET.Element, machine_uuid: sys_uuid.UUID
+    ) -> list[pool_base.Port]:
         ports = []
         for iface in element.findall(".//devices/interface"):
-            mac_el = iface.find("mac")
-            source_el = iface.find("source")
-            mac = mac_el.get("address")
-            source = source_el.get(self._spec.network_type)
-
+            mac = iface.find("mac").get("address")
+            src = iface.find("source")
+            source = src.get(self._spec.network_type) or src.get("bridge")
             if not mac or not source:
                 raise ValueError(f"Interface {iface} has no mac or source")
 
+            params = iface.find("virtualport[@type='openvswitch']/parameters")
+            identity = params.get("interfaceid") if params is not None else None
             ports.append(
                 pool_base.Port(
-                    uuid=sys_uuid.UUID("00000000-0000-0000-0000-000000000000"),
-                    machine=machine.uuid,
+                    uuid=sys_uuid.UUID(identity) if identity else sys_uuid.UUID(int=0),
+                    overlay=identity is not None,
+                    machine=machine_uuid,
                     mac=mac,
                     project_id=pool_base.SYSTEM_PROJECT_ID,
                     source=source,
                     status=pool_base.PortStatus.ACTIVE.value,
                 )
             )
-
         return ports
 
     def _volume_attachments(
@@ -1384,15 +1432,14 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
 
         # Build interface XML
         interface_xml = XMLLibvirtInstance.interface_xml(
-            iface_type=self._spec.network_type,
             mac=port.mac,
-            rom=self._spec.iface_rom_file,
-            mtu=self._spec.iface_mtu,
-            source=port.source or self._spec.iface_source,
+            **self._iface_args(port, fallback_source=self._spec.iface_source),
         )
 
         # Attach the interface both to live domain and persistent config
-        flags = libvirt.VIR_DOMAIN_AFFECT_LIVE | libvirt.VIR_DOMAIN_AFFECT_CONFIG
+        flags = libvirt.VIR_DOMAIN_AFFECT_CONFIG
+        if domain.isActive():
+            flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
         try:
             domain.attachDeviceFlags(interface_xml, flags)
         except libvirt.libvirtError as e:
@@ -1435,7 +1482,9 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
             )
 
         # Detach the interface both from live domain and persistent config
-        flags = libvirt.VIR_DOMAIN_AFFECT_LIVE | libvirt.VIR_DOMAIN_AFFECT_CONFIG
+        flags = libvirt.VIR_DOMAIN_AFFECT_CONFIG
+        if domain.isActive():
+            flags |= libvirt.VIR_DOMAIN_AFFECT_LIVE
 
         try:
             domain.detachDeviceFlags(ET.tostring(target_interface, "unicode"), flags)
@@ -1518,12 +1567,7 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         for port in ports:
             domain.add_interface(
                 mac=port.mac,
-                rom=self._spec.iface_rom_file,
-                mtu=self._spec.iface_mtu,
-                # TODO(akremenetsky): This parameter should be taken from
-                # the network
-                iface_type=self._spec.network_type,
-                source=port.source,
+                **self._iface_args(port),
             )
 
         # Add the volumes to the domain
@@ -1583,8 +1627,13 @@ class LibvirtPoolDriver(pool_base.AbstractPoolDriver):
         self, machine: sys_uuid.UUID
     ) -> tp.Tuple[pool_base.Machine, tp.Tuple[pool_base.Port, ...]]:
         """Get machine from data plane."""
-        domain = self._client.lookupByUUIDString(str(machine))
-        return self._domain2machine(domain)
+        try:
+            domain = self._client.lookupByUUIDString(str(machine))
+            return self._domain2machine(domain)
+        except libvirt.libvirtError as exc:
+            if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
+                raise pool_base.MachineNotFoundError(machine=machine) from exc
+            raise
 
     @dry_run_decorator()
     def set_machine_cores(self, machine: pool_base.Machine, cores: int) -> None:
