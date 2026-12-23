@@ -946,6 +946,13 @@ class MetaPool(meta.MetaCoordinatorDataPlaneModel):
         # machines and volumes as their dependencies.
         self.restore_from_dp(**kwargs)
 
+    def update_on_dp(self, **kwargs) -> None:
+        """Update the pool."""
+        # Nothing to configure, but an update is built from the target alone:
+        # without this the pool reports zero cores and every machine and
+        # volume resolving through it is reported missing.
+        self.restore_from_dp(**kwargs)
+
 
 class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
     """Volume meta model."""
