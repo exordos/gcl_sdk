@@ -22,10 +22,10 @@ import enum
 import logging
 import os
 import random
+import threading
 import typing as tp
 import uuid as sys_uuid
 
-import netaddr
 from restalchemy.dm import models
 from restalchemy.dm import properties
 from restalchemy.dm import types
@@ -193,9 +193,15 @@ class RootVolumeNotFound(ua_driver_exc.AgentDriverException):
     machine: sys_uuid.UUID
 
 
+class MachinePortsNotReady(ua_driver_exc.AgentDriverException):
+    __template__ = "Ports are not ready for machine {machine}."
+    machine: sys_uuid.UUID
+
+
 class Port(models.ModelWithUUID, models.ModelWithProject, models.SimpleViewMixin):
     """Data plane representation of a machine's network port."""
 
+    overlay = properties.property(types.Boolean(), default=False)
     subnet = properties.property(types.AllowNone(types.UUID()), default=None)
     machine = properties.property(types.AllowNone(types.UUID()), default=None)
     ipv4 = properties.property(types.AllowNone(types_net.IPAddress()), default=None)
@@ -490,6 +496,12 @@ class LibvirtPoolDriverSpec(AbstractPoolDriverSpec):
     iface_source = properties.property(
         types.AllowNone(types.String(max_length=255)),
         default=None,
+    )
+    # Plug overlay ports into the OVS br-int (iface-id = port uuid);
+    # flat/boot ports keep the classic libvirt network path.
+    ovs = properties.property(
+        types.Boolean(),
+        default=False,
     )
 
 
@@ -1252,7 +1264,7 @@ class MetaVolume(meta.MetaCoordinatorDataPlaneModel):
 
         # Don't attach volumes if they belongs to a machine
         # but the machine doesn't exist.
-        if self.machine not in pool.dp_machine_map:
+        if pool is None or self.machine not in pool.dp_machine_map:
             LOG.debug("The machine %s doesn't exist, skip attaching", self.machine)
             return
 
@@ -1459,6 +1471,98 @@ class RebootMachineOperation(_MachinePowerOperation):
         return operations.OpStatus.IN_PROGRESS
 
 
+class MetaPort(meta.MetaCoordinatorDataPlaneModel):
+    """A pool NIC declaration, attachable once its machine exists."""
+
+    pool = properties.property(types.UUID(), required=True)
+    machine = properties.property(types.UUID(), required=True)
+    project_id = properties.property(types.UUID(), required=True, read_only=True)
+    mac = properties.property(types.Mac(), required=True)
+    source = properties.property(types.AllowNone(types.String()), default=None)
+    overlay = properties.property(types.Boolean(), default=False)
+    index = properties.property(types.Integer(min_value=0), default=0)
+    boot = properties.property(
+        types.Enum([boot.value for boot in BootAlternative]),
+        default=BootAlternative.network.value,
+    )
+    attached = properties.property(types.Boolean(), default=False)
+
+    def validate_pool(self, pool: MetaPool) -> None:
+        if pool is None:
+            raise MachinePortsNotReady(machine=self.machine)
+        if self.overlay and not getattr(pool.driver_spec, "ovs", False):
+            raise ValueError("Overlay interfaces require an OVS pool")
+
+    def _port(self) -> Port:
+        return Port(
+            uuid=self.uuid,
+            project_id=self.project_id,
+            mac=self.mac,
+            source=self.source,
+            overlay=self.overlay,
+        )
+
+    def _matches(self, port: Port) -> bool:
+        if self.overlay:
+            return port.overlay and port.source == "br-int" and port.uuid == self.uuid
+        return (
+            not port.overlay and self.source is not None and port.source == self.source
+        )
+
+    def _observed(self, pool: MetaPool, refresh=False):
+        if pool is None or self.machine not in pool.dp_machine_map:
+            return None, None
+        machine = pool.dp_machine_map[self.machine]
+        ports = pool.dp_port_map.get(self.machine, ())
+        if refresh:
+            try:
+                machine, ports = pool.load_driver().get_machine(self.machine)
+            except MachineNotFoundError:
+                return None, None
+            pool.dp_machine_map[self.machine] = machine
+            pool.dp_port_map[self.machine] = ports
+        matches = [p for p in ports if p.mac.lower() == self.mac.lower()]
+        if len(matches) > 1:
+            raise ValueError(f"Ambiguous MAC {self.mac} on {self.machine}")
+        return machine, matches[0] if matches else None
+
+    def restore_from_dp(self, pool: MetaPool) -> None:
+        machine, port = self._observed(pool)
+        self.attached = (
+            port is not None and machine.boot == self.boot and self._matches(port)
+        )
+
+    def dump_to_dp(self, pool: MetaPool) -> None:
+        self.attached = False
+        self.validate_pool(pool)
+        if not self.overlay and not self.source:
+            return
+        machine, port = self._observed(pool, refresh=True)
+        if machine is None or machine.boot != self.boot:
+            # The machine switches NICs as part of recreation.
+            return
+        if port is not None:
+            if self._matches(port):
+                self.attached = True
+                return
+            raise ValueError(f"MAC {self.mac} already belongs to another interface")
+        pool.load_driver().attach_port(machine, self._port())
+        self._observed(pool, refresh=True)
+        self.restore_from_dp(pool)
+
+    def update_on_dp(self, pool: MetaPool) -> None:
+        self.dump_to_dp(pool)
+
+    def delete_from_dp(self, pool: MetaPool) -> None:
+        machine, port = self._observed(pool, refresh=True)
+        if port is not None and self._matches(port):
+            pool.load_driver().detach_port(machine, port)
+            _, remaining = self._observed(pool, refresh=True)
+            if remaining is not None:
+                raise PortAlreadyAttachedError(port=self.uuid, machine=self.machine)
+        self.attached = False
+
+
 class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
     """Machine meta model."""
 
@@ -1487,13 +1591,24 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
         types.AllowNone(types.String(max_length=512)), default=None
     )
     project_id = properties.property(types.UUID(), required=True, read_only=True)
-    port_info = properties.property(types.Dict(), default=dict)
     # The target power state from the control plane or the actual one
     # from the data plane. `None` means the control plane doesn't manage
     # the power state (an older version), so leave it as is.
     power_state = properties.property(
         types.AllowNone(types.Enum([s.value for s in PowerState])), default=None
     )
+
+    port_info = properties.property(types.Dict(), default=dict)
+
+    @classmethod
+    def restore_from_simple_view(cls, **kwargs):
+        kwargs.pop("ports_info", None)
+        fields = kwargs.get("target_fields")
+        if isinstance(fields, dict):
+            fields.pop("ports_info", None)
+        elif isinstance(fields, list) and "ports_info" in fields:
+            fields.remove("ports_info")
+        return super().restore_from_simple_view(**kwargs)
 
     @property
     def _is_core_machine(self) -> bool:
@@ -1506,36 +1621,14 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
         core_machine_name_prefix = "core-set-node"
         return self.name.startswith(core_machine_name_prefix)
 
-    def _port(self) -> Port:
-        ipv4 = (
-            netaddr.IPAddress(self.port_info["ipv4"])
-            if self.port_info.get("ipv4")
-            else None
-        )
-        mask = (
-            netaddr.IPAddress(self.port_info["mask"])
-            if self.port_info.get("mask")
-            else None
-        )
-
-        return Port(
-            subnet=sys_uuid.uuid4(),
-            ipv4=ipv4,
-            mask=mask,
-            mac=self.port_info["mac"],
-            status=PortStatus.ACTIVE,
-            project_id=self.project_id,
-            source=self.port_info.get("source"),
-        )
-
     def _create_machine(
         self,
         driver: AbstractPoolDriver,
         dp_machine: Machine,
         volumes: tp.Collection[MachineVolume],
         ports: tp.Collection[Port],
-    ) -> None:
-        dp_machine, _ = driver.create_machine(dp_machine, volumes, ports)
+    ) -> tuple[Machine, tp.Collection[Port]]:
+        dp_machine, dp_ports = driver.create_machine(dp_machine, volumes, ports)
         self.status = dp_machine.status
 
         # The created machine is running whatever the target is. Report
@@ -1544,6 +1637,7 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
             self.power_state = PowerState.ON.value
 
         LOG.info("The machine %s created", self.uuid)
+        return dp_machine, dp_ports
 
     def _delete_machine(self, driver: AbstractPoolDriver, dp_machine: Machine) -> None:
         driver.delete_machine(dp_machine)
@@ -1593,24 +1687,12 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
 
         return self.__operations__.run(self.uuid, op, driver=driver, machine=dp_machine)
 
-    def _from_dp_machine(self, dp_machine: Machine, ports: tp.Collection[Port]) -> None:
+    def _from_dp_machine(self, dp_machine: Machine) -> None:
         self.cores = dp_machine.cores
         self.ram = dp_machine.ram
         self.status = dp_machine.status
         self.boot = dp_machine.boot
         self.power_state = self._actual_power_state(dp_machine)
-
-        for port in ports:
-            # Only MAC and source are available in the data plane
-            self.port_info = {
-                "ipv4": self.port_info.get("ipv4"),
-                "mask": self.port_info.get("mask"),
-                "mac": port.mac,
-                "source": port.source,
-            }
-
-            # TODO(akremenetsky): Support multiple interfaces
-            break
 
         # Ignore the image of core machines to perform update procedure via
         # the guest machine driver and SeedOS in autonomous mode
@@ -1664,12 +1746,40 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
             "node",
             "pool",
             "project_id",
-            "port_info",
             "image",
+            "port_info",
             "name",
         }
 
-    def dump_to_dp(self, pool: MetaPool, volumes: tp.Collection[MetaVolume]) -> None:
+    def _machine_ports(
+        self, pool: MetaPool, ports: tp.Collection[MetaPort]
+    ) -> tuple[Port, ...]:
+        # Released Core sends one flat NIC inside pool_machine.
+        if not ports and self.port_info.get("mac"):
+            return (
+                Port.restore_from_simple_view(
+                    project_id=str(self.project_id),
+                    status=PortStatus.ACTIVE.value,
+                    mac=self.port_info["mac"],
+                    source=self.port_info.get("source"),
+                    ipv4=self.port_info.get("ipv4"),
+                    mask=self.port_info.get("mask"),
+                ),
+            )
+        if not any(p.index == 0 for p in ports) or any(
+            p.boot != self.boot or not (p.overlay or p.source) for p in ports
+        ):
+            return ()
+        for port in ports:
+            port.validate_pool(pool)
+        return tuple(p._port() for p in sorted(ports, key=lambda p: p.index))
+
+    def dump_to_dp(
+        self,
+        pool: MetaPool,
+        volumes: tp.Collection[MetaVolume],
+        ports: tp.Collection[MetaPort] = (),
+    ) -> None:
         """Create the machine in the pool."""
         driver: AbstractPoolDriver = pool.load_driver()
 
@@ -1723,15 +1833,21 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
         # Find the related entities
         pool_volumes = tuple(v._to_dp_volume() for v in volumes)
 
-        # TODO(akremenetsky): This simplest implementation is fine while
-        # we have only single flat network.
-        ports = (self._port(),)
-
-        self._create_machine(driver, dp_machine, pool_volumes, ports)
+        pool_ports = self._machine_ports(pool, ports)
+        if not pool_ports:
+            raise MachinePortsNotReady(machine=self.uuid)
+        actual, actual_ports = self._create_machine(
+            driver, dp_machine, pool_volumes, pool_ports
+        )
+        pool.dp_machine_map[self.uuid] = actual
+        pool.dp_port_map[self.uuid] = actual_ports
         self._allocate_resources(pool, self.cores, self.ram)
 
     def restore_from_dp(
-        self, pool: tp.Optional[MetaPool], volumes: tp.Collection[MetaVolume]
+        self,
+        pool: tp.Optional[MetaPool],
+        volumes: tp.Collection[MetaVolume],
+        ports: tp.Collection[MetaPort] = (),
     ) -> None:
         """Load the machine from the data plane."""
         # The machine is restored once per iteration before it's updated,
@@ -1747,17 +1863,13 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
             raise ua_driver_exc.ResourceNotFound(resource=self)
 
         dp_machine = pool.dp_machine_map[self.uuid]
-        dp_ports = pool.dp_port_map[self.uuid]
-
-        # NOTE(akremenetsky): The current implementation support single connection
-        # but machines in core set have two connections. They are for main and boot
-        # network. So just trunk the second port due to current limitation.
-        dp_ports = dp_ports[:1]
-
-        self._from_dp_machine(dp_machine, dp_ports)
+        self._from_dp_machine(dp_machine)
 
     def delete_from_dp(
-        self, pool: MetaPool, volumes: tp.Collection[MetaVolume]
+        self,
+        pool: MetaPool,
+        volumes: tp.Collection[MetaVolume],
+        ports: tp.Collection[MetaPort] = (),
     ) -> None:
         """Delete the machine from the data plane."""
         self.__operations__.clear(self.uuid)
@@ -1769,7 +1881,12 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
         dp_machine = pool.dp_machine_map[self.uuid]
         self._delete_machine(driver, dp_machine)
 
-    def update_on_dp(self, pool: MetaPool, volumes: tp.Collection[MetaVolume]) -> None:
+    def update_on_dp(
+        self,
+        pool: MetaPool,
+        volumes: tp.Collection[MetaVolume],
+        ports: tp.Collection[MetaPort] = (),
+    ) -> None:
         """Update the machine on the data plane."""
         if self.uuid not in pool.dp_machine_map:
             raise ua_driver_exc.ResourceNotFound(resource=self)
@@ -1789,8 +1906,19 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
             # progress. Recreation of the domain starts the machine and
             # breaks the operation.
             if power_op is not None and not power_op.finished:
-                self._from_dp_machine(*driver.get_machine(self.uuid))
+                self._from_dp_machine(driver.get_machine(self.uuid)[0])
                 return
+
+        recreating = dp_machine.boot != self.boot or (
+            dp_machine.image
+            and dp_machine.image != self.image
+            and not self._is_core_machine
+        )
+        pool_ports = self._machine_ports(pool, ports) if recreating else ()
+        if recreating and not pool_ports:
+            # Machine and port targets can arrive in separate control-plane iterations.
+            self._from_dp_machine(dp_machine)
+            return
 
         # Cores
         if self.cores != dp_machine.cores:
@@ -1843,44 +1971,22 @@ class MetaMachine(meta.MetaCoordinatorDataPlaneModel):
             self._allocate_resources(pool, ram=need_ram)
             LOG.info("The machine %s ram updated.", self.uuid)
 
-        # TODO(akremenetsky): Actually update image logic is more suitable for
-        # volumes update but for backward compatibility we keep it here.
-        # Image
-        if dp_machine.image and self.image != dp_machine.image:
+        if recreating:
             unknown_action = False
-
             if not self._is_core_machine:
-                # Recreate the machine, Seed OS flashes the new image
                 dp_machine.image = self.image
-                dp_machine.boot = self.boot
-
-                # The node is going to be updated. The update process requires
-                # to switch the node into the boot network.
-                driver.recreate_machine(dp_machine, ports=(self._port(),))
-                LOG.info("The machine %s image updated.", self.uuid)
-            else:
-                # TODO(akremenetsky): Update machine meta/description but don't recreate
-                # the machine.
-                pass
-
-        # Boot (Finished update process)
-        # Switching boot mode means the node finished the update process.
-        # Need to switch back the node into the main network.
-        if dp_machine.boot != self.boot:
-            unknown_action = False
-
             dp_machine.boot = self.boot
-            # The node has been updated.
-            # Switch back the node into the main network.
-            driver.recreate_machine(dp_machine, ports=(self._port(),))
-            LOG.info("The machine %s boot mode updated.", self.uuid)
+            driver.recreate_machine(dp_machine, ports=pool_ports)
+            LOG.info("Recreated machine %s with boot mode %s", self.uuid, self.boot)
 
         if unknown_action:
             LOG.error("Unknown update action for machine %s", self.uuid)
 
         # Get the updated machine state from the driver
         updated_machine, ports = driver.get_machine(self.uuid)
-        self._from_dp_machine(updated_machine, ports)
+        pool.dp_machine_map[self.uuid] = updated_machine
+        pool.dp_port_map[self.uuid] = ports
+        self._from_dp_machine(updated_machine)
 
 
 class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
@@ -1888,6 +1994,7 @@ class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
     __model_map__ = {
         "pool": MetaPool,
         "pool_volume": MetaVolume,
+        "pool_port": MetaPort,
         "pool_machine": MetaMachine,
     }
 
@@ -1899,7 +2006,11 @@ class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
                 "relation": "pool_volume:pool",
             },
         },
+        "pool_port": {
+            "pool": {"kind": "pool", "relation": "pool_port:pool"},
+        },
         "pool_machine": {
+            "ports": {"kind": "pool_port", "relation": "pool_port:machine"},
             "pool": {
                 "kind": "pool",
                 "relation": "pool_machine:pool",
@@ -1910,6 +2021,83 @@ class PoolAgentDriver(meta.MetaCoordinatorAgentDriver):
             },
         },
     }
+
+    def _get_dependencies(self, kind, requirements, target):
+        deps = super()._get_dependencies(kind, requirements, target)
+        if kind == "pool_machine":
+            deps["ports"] = tuple(
+                port
+                for port in deps["ports"]
+                if port.pool == target.pool and port.project_id == target.project_id
+            )
+        return deps
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._port_lock = threading.Lock()
+
+    def _validate_port(self, target):
+        target.validate_pool(self._coordinator_storage["pool"].get(target.pool))
+        previous = None
+        for other in self._load_from_meta("pool_port"):
+            if other.uuid == target.uuid:
+                previous = other
+            elif (
+                other.machine == target.machine
+                and other.mac.lower() == target.mac.lower()
+            ):
+                raise ValueError(f"Duplicate MAC {target.mac} on {target.machine}")
+        owner = self._storage["pool_machine"]["resources"].get(str(target.machine))
+        if owner and (
+            owner["pool"] != str(target.pool)
+            or owner["project_id"] != str(target.project_id)
+        ):
+            raise ValueError(
+                f"Port {target.uuid} does not belong to machine {target.machine}"
+            )
+        return previous
+
+    def delete(self, resource):
+        if resource.kind != "pool_port":
+            return super().delete(resource)
+        with self._port_lock:
+            return super().delete(resource)
+
+    def create(self, resource):
+        if resource.kind != "pool_port":
+            return super().create(resource)
+        with self._port_lock:
+            self._validate_port(MetaPort.from_ua_resource(resource))
+            return super().create(resource)
+
+    def update(self, resource):
+        if resource.kind != "pool_port":
+            return super().update(resource)
+        with self._port_lock:
+            target = MetaPort.from_ua_resource(resource)
+            previous = self._validate_port(target)
+            if previous is None:
+                raise ua_driver_exc.ResourceNotFound(resource=resource)
+            if not target.overlay and not target.source:
+                raise ValueError("A flat port needs a network source")
+            moved = previous.machine != target.machine or previous.pool != target.pool
+            changed = (
+                previous.mac != target.mac
+                or previous.overlay != target.overlay
+                or (not target.overlay and previous.source != target.source)
+            )
+            pools = self._coordinator_storage["pool"]
+            if not moved and (not changed or previous.boot != target.boot):
+                return super().update(resource)
+            old_pool = pools.get(previous.pool)
+            if old_pool is None:
+                raise MachinePortsNotReady(machine=target.machine)
+            previous.delete_from_dp(old_pool)
+            try:
+                return super().update(resource)
+            except Exception:
+                previous.dump_to_dp(old_pool)
+                raise
 
 
 class LocalPoolAgentDriver(PoolAgentDriver):
